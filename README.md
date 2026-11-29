@@ -55,7 +55,7 @@ Password reset is implemented with single-use, 30-minute tokens. It sends throug
 - `RESEND_API_KEY`: Resend API key, stored only as a Worker secret.
 - `EMAIL_FROM`: sender identity on a domain verified in Resend, e.g. `Winnie's Store <support@your-verified-domain>`.
 
-The GitHub Actions deployment workflow expects the matching repository secrets `RESEND_API_KEY` and `EMAIL_FROM`, as well as `CLOUDFLARE_API_TOKEN` and `ADMIN_SETUP_TOKEN`. Never paste secrets into chat, source files, or commit history. Copy `.dev.vars.example` to `.dev.vars` for local development and replace the placeholders only with local test values.
+The GitHub Actions deployment workflow expects repository secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit + D1 Edit, scoped to MELYQRA), `ADMIN_SETUP_TOKEN`, `RESEND_API_KEY`, and `EMAIL_FROM`. The daily backup workflow uses a separate `CLOUDFLARE_BACKUP_TOKEN` with D1 Edit permission. Never paste secrets into chat, source files, or commit history. Copy `.dev.vars.example` to `.dev.vars` for local development and replace the placeholders only with local test values.
 
 ## Privacy, terms and discovery
 - Public pages: `/privacy.html` and `/terms.html`; the policy reflects the current guest-checkout/no-online-payment state and the current data collected.
@@ -63,11 +63,13 @@ The GitHub Actions deployment workflow expects the matching repository secrets `
 - `/404.html` is the custom not-found page. The Worker explicitly routes known SPA deep links while unknown paths use the 404 page.
 - `/robots.txt` and `/sitemap.xml` are published. Verify the live domain in Google Search Console and submit the sitemap after production deployment.
 - Browser favicon and Open Graph/social preview metadata are configured. The current Open Graph artwork is SVG; replace with a PNG/JPEG preview if a target social platform does not render SVG previews.
+- First-party aggregate analytics record page views, add-to-cart, checkout-start and order-submitted events with a 90-day retention window; Admin → Analytics shows the last 30 days. Browser runtime exceptions are sent to Cloudflare Worker observability logs with basic secret/URL redaction. Product image uploads are resized to a maximum 1,800 px and converted to WebP in browsers that support it; unsupported browsers fall back to the original upload.
 
 ## Production controls still requiring owner configuration
 - Add and verify the sender domain in Resend, then set the two email secrets above and test request → email delivery → expiry → password update → login end to end.
 - Set GitHub repository secrets for the Cloudflare deploy workflow. No production deployment is performed automatically.
-- Configure a daily off-site D1 export/restore drill and Cloudflare account billing alerts/limits. Cloudflare Worker observability logs/traces are enabled; no third-party analytics/error-monitoring vendor is configured yet.
+- A scheduled GitHub Actions workflow now exports the production D1 database daily at 03:30 UTC and stores the SQL dump as a GitHub Actions artifact for 30 days. Configure the separate `CLOUDFLARE_BACKUP_TOKEN` repository secret with D1 Edit permission; download and periodically test restoring a backup in a separate non-production D1 database. Cloudflare Worker observability logs/traces are enabled; no third-party analytics/error-monitoring vendor is required for the current first-party instrumentation.
+- Set Cloudflare account billing alerts/spend controls in the Cloudflare dashboard and any Resend usage limits in Resend. The app currently has no third-party AI API spend and no live payment provider calls.
 - Daraja remains inactive. A real live payment cannot be tested until Safaricom production credentials, a registered Till/Paybill, callback endpoint and merchant approval are supplied. Never mark an order paid without verified callback reconciliation.
 
 ## Store operations and safeguards
