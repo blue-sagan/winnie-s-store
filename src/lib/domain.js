@@ -1,3 +1,7 @@
+export function validateAdminPassword(password) {
+  return typeof password === 'string' && password.length >= 14 && password.length <= 128;
+}
+
 export function validateAdminInvitation(input) {
   const email = String(input?.email ?? '').trim().toLowerCase();
   const role = String(input?.role ?? 'owner');

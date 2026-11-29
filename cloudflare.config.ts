@@ -7,7 +7,7 @@ export default defineConfig({
     entrypoint: "./src/worker/index.js",
     compatibilityDate: "2026-11-29",
     assets: {
-      notFoundHandling: "single-page-application",
+      notFoundHandling: "404-page",
       runWorkerFirst: ["/api/*"],
     },
     observability: { enabled: true, logs: { enabled: true }, traces: { enabled: true } },

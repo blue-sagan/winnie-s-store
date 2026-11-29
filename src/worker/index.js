@@ -1,5 +1,5 @@
 import { imageExtension } from '../lib/image-validation.js';
-import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation } from '../lib/domain.js';
+import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation, validateAdminPassword } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -39,6 +39,30 @@ async function api(request,env){
   ]);
   if(!results[0]?.meta?.changes)return json({error:'This invitation has already been used, expired or the account exists.'},409);
   await audit(env,id,'admin_invitation_accepted','admin_user',id,{email:invite.email,role:invite.role});return json({ok:true,message:'Administrator account created. You can now sign in.'},201);
+ }
+ if(method==='POST'&&path==='/api/auth/password-reset/request'){
+  if(!env.RESEND_API_KEY||!env.EMAIL_FROM)return json({error:'Password reset email is not configured yet. Contact the store owner for assistance.'},503);
+  const data=await body(request),email=String(data.email||'').trim().toLowerCase();
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return json({error:'Enter a valid email address.'},400);
+  const user=await env.DB.prepare('SELECT id,email FROM admin_users WHERE email=? AND is_active=1').bind(email).first();
+  if(user){
+   const resetToken=token(),resetId=uuid(),expires=new Date(Date.now()+30*60*1000).toISOString();
+   await env.DB.batch([env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE admin_user_id=? AND used_at IS NULL').bind(new Date().toISOString(),user.id),env.DB.prepare('INSERT INTO password_reset_tokens(id,admin_user_id,token_hash,expires_at) VALUES(?,?,?,?)').bind(resetId,user.id,await hash(resetToken),expires)]);
+   const resetUrl=url.origin+'/admin/reset-password#token='+resetToken;
+   const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Authorization':'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.EMAIL_FROM,to:[user.email],subject:"Winnie's Store administrator password reset",html:"<p>A password reset was requested for your Winnie's Store administrator account.</p><p><a href='"+resetUrl+"'>Reset your password</a></p><p>This link expires in 30 minutes and can only be used once. If you did not request this, ignore this email.</p>"})});
+   if(!sent.ok){await env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=?').bind(new Date().toISOString(),resetId).run();console.error(JSON.stringify({event:'password_reset_email_failed',status:sent.status}));return json({error:'We could not send the reset email. Please contact store support.'},502);}
+  }
+  return json({ok:true,message:'If an active administrator account matches that address, a password reset link has been sent.'});
+ }
+ if(method==='POST'&&path==='/api/auth/password-reset/confirm'){
+  const resetToken=request.headers.get('x-reset-token')||'';if(resetToken.length<32)return json({error:'This reset link is invalid or expired.'},401);
+  const data=await body(request),password=String(data.password||'');if(!validateAdminPassword(password))return json({error:'Use a unique password between 14 and 128 characters.'},400);
+  const reset=await env.DB.prepare('SELECT id,admin_user_id FROM password_reset_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at>?').bind(await hash(resetToken),new Date().toISOString()).first();
+  if(!reset)return json({error:'This reset link is invalid or expired.'},401);
+  const salt=token(24),passwordHash=await derive(password,salt),now=new Date().toISOString();
+  const results=await env.DB.batch([env.DB.prepare('UPDATE admin_users SET password_hash=?,password_salt=? WHERE id=? AND is_active=1').bind(passwordHash,salt,reset.admin_user_id),env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL AND expires_at>?').bind(now,reset.id,now),env.DB.prepare('DELETE FROM admin_sessions WHERE admin_user_id=?').bind(reset.admin_user_id)]);
+  if(!results[0]?.meta?.changes||!results[1]?.meta?.changes)return json({error:'This reset link has already been used or expired.'},409);
+  await audit(env,reset.admin_user_id,'admin_password_reset','admin_user',reset.admin_user_id);return json({ok:true,message:'Password updated. Sign in with your new password.'});
  }
  if(method==='POST'&&path==='/api/auth/login'){
   const data=await body(request),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');
@@ -170,7 +194,9 @@ export default {async fetch(request,env){
   const object=await env.MEDIA.get(key);if(!object)return new Response('Not found',{status:404});
   return new Response(object.body,{headers:{'Content-Type':object.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=31536000, immutable','X-Content-Type-Options':'nosniff'}});
  }
- const response=await env.ASSETS.fetch(request),headers=new Headers(response.headers);
+ const spaPaths=['/','/admin','/admin/setup','/admin/accept-invite'];
+ const assetRequest=spaPaths.includes(url.pathname)?new Request(new URL('/index.html',request.url),request):request;
+ const response=await env.ASSETS.fetch(assetRequest),headers=new Headers(response.headers);
  headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','strict-origin-when-cross-origin');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
  headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests");
  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});

@@ -9,6 +9,16 @@ function imageExtension(mime, bytes) {
   if (mime === "image/avif" && ascii(bytes, 4, 8) === "ftyp" && ["avif", "avis"].includes(ascii(bytes, 8, 12))) return "avif";
   return null;
 }
+function validateAdminPassword(password) {
+  return typeof password === "string" && password.length >= 14 && password.length <= 128;
+}
+function validateAdminInvitation(input) {
+  const email = String(input?.email ?? "").trim().toLowerCase();
+  const role = String(input?.role ?? "owner");
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: "Enter a valid administrator email address." };
+  if (!["owner", "manager"].includes(role)) return { ok: false, error: "Choose an allowed administrator role." };
+  return { ok: true, value: { email, role } };
+}
 const ORDER_TRANSITIONS = Object.freeze({
   pending_confirmation: ["confirmed", "cancelled"],
   confirmed: ["processing", "cancelled"],
@@ -116,6 +126,52 @@ async function api(request, env) {
     await audit(env, id, "initial_admin_created", "admin_user", id, { email });
     return json({ ok: true, message: "Owner account created. You can now sign in." }, 201);
   }
+  if (method === "POST" && path === "/api/auth/accept-invite") {
+    const inviteToken = request.headers.get("x-invite-token") || "";
+    if (inviteToken.length < 32) return json({ error: "This invitation link is invalid or expired." }, 401);
+    const data = await body(request), password = String(data.password || ""), invite = await env.DB.prepare("SELECT id,email,role FROM admin_invitations WHERE token_hash=? AND used_at IS NULL AND expires_at>?").bind(await hash(inviteToken), (/* @__PURE__ */ new Date()).toISOString()).first();
+    if (!invite) return json({ error: "This invitation link is invalid or expired." }, 401);
+    if (password.length < 14 || password.length > 128) return json({ error: "Use a unique password of at least 14 characters." }, 400);
+    const salt = token(24), id = uuid(), passwordHash = await derive(password, salt), now = (/* @__PURE__ */ new Date()).toISOString();
+    const results = await env.DB.batch([
+      env.DB.prepare("INSERT INTO admin_users(id,email,password_hash,password_salt,role) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM admin_invitations WHERE id=? AND token_hash=? AND used_at IS NULL AND expires_at>?) AND NOT EXISTS (SELECT 1 FROM admin_users WHERE email=?)").bind(id, invite.email, passwordHash, salt, invite.role, invite.id, await hash(inviteToken), now, invite.email),
+      env.DB.prepare("UPDATE admin_invitations SET used_at=? WHERE id=? AND token_hash=? AND used_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM admin_users WHERE id=? AND email=?)").bind(now, invite.id, await hash(inviteToken), now, id, invite.email)
+    ]);
+    if (!results[0]?.meta?.changes) return json({ error: "This invitation has already been used, expired or the account exists." }, 409);
+    await audit(env, id, "admin_invitation_accepted", "admin_user", id, { email: invite.email, role: invite.role });
+    return json({ ok: true, message: "Administrator account created. You can now sign in." }, 201);
+  }
+  if (method === "POST" && path === "/api/auth/password-reset/request") {
+    if (!env.RESEND_API_KEY || !env.EMAIL_FROM) return json({ error: "Password reset email is not configured yet. Contact the store owner for assistance." }, 503);
+    const data = await body(request), email = String(data.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Enter a valid email address." }, 400);
+    const user = await env.DB.prepare("SELECT id,email FROM admin_users WHERE email=? AND is_active=1").bind(email).first();
+    if (user) {
+      const resetToken = token(), resetId = uuid(), expires = new Date(Date.now() + 30 * 60 * 1e3).toISOString();
+      await env.DB.batch([env.DB.prepare("UPDATE password_reset_tokens SET used_at=? WHERE admin_user_id=? AND used_at IS NULL").bind((/* @__PURE__ */ new Date()).toISOString(), user.id), env.DB.prepare("INSERT INTO password_reset_tokens(id,admin_user_id,token_hash,expires_at) VALUES(?,?,?,?)").bind(resetId, user.id, await hash(resetToken), expires)]);
+      const resetUrl = url.origin + "/admin/reset-password#token=" + resetToken;
+      const sent = await fetch("https://api.resend.com/emails", { method: "POST", headers: { "Authorization": "Bearer " + env.RESEND_API_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ from: env.EMAIL_FROM, to: [user.email], subject: "Winnie's Store administrator password reset", html: "<p>A password reset was requested for your Winnie's Store administrator account.</p><p><a href='" + resetUrl + "'>Reset your password</a></p><p>This link expires in 30 minutes and can only be used once. If you did not request this, ignore this email.</p>" }) });
+      if (!sent.ok) {
+        await env.DB.prepare("UPDATE password_reset_tokens SET used_at=? WHERE id=?").bind((/* @__PURE__ */ new Date()).toISOString(), resetId).run();
+        console.error(JSON.stringify({ event: "password_reset_email_failed", status: sent.status }));
+        return json({ error: "We could not send the reset email. Please contact store support." }, 502);
+      }
+    }
+    return json({ ok: true, message: "If an active administrator account matches that address, a password reset link has been sent." });
+  }
+  if (method === "POST" && path === "/api/auth/password-reset/confirm") {
+    const resetToken = request.headers.get("x-reset-token") || "";
+    if (resetToken.length < 32) return json({ error: "This reset link is invalid or expired." }, 401);
+    const data = await body(request), password = String(data.password || "");
+    if (!validateAdminPassword(password)) return json({ error: "Use a unique password between 14 and 128 characters." }, 400);
+    const reset = await env.DB.prepare("SELECT id,admin_user_id FROM password_reset_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at>?").bind(await hash(resetToken), (/* @__PURE__ */ new Date()).toISOString()).first();
+    if (!reset) return json({ error: "This reset link is invalid or expired." }, 401);
+    const salt = token(24), passwordHash = await derive(password, salt), now = (/* @__PURE__ */ new Date()).toISOString();
+    const results = await env.DB.batch([env.DB.prepare("UPDATE admin_users SET password_hash=?,password_salt=? WHERE id=? AND is_active=1").bind(passwordHash, salt, reset.admin_user_id), env.DB.prepare("UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL AND expires_at>?").bind(now, reset.id, now), env.DB.prepare("DELETE FROM admin_sessions WHERE admin_user_id=?").bind(reset.admin_user_id)]);
+    if (!results[0]?.meta?.changes || !results[1]?.meta?.changes) return json({ error: "This reset link has already been used or expired." }, 409);
+    await audit(env, reset.admin_user_id, "admin_password_reset", "admin_user", reset.admin_user_id);
+    return json({ ok: true, message: "Password updated. Sign in with your new password." });
+  }
   if (method === "POST" && path === "/api/auth/login") {
     const data = await body(request), email = String(data.email || "").trim().toLowerCase(), password = String(data.password || "");
     const emailKey = await hash(email), ipKey = await hash(request.headers.get("cf-connecting-ip") || "unknown"), since = new Date(Date.now() - 15 * 60 * 1e3).toISOString();
@@ -188,6 +244,34 @@ async function api(request, env) {
     if (!session) return json({ error: "Please sign in to continue." }, 401);
     if (method !== "GET" && !await csrf(request, session)) return json({ error: "Your security token has expired. Refresh and try again." }, 403);
     if (method === "GET" && path === "/api/auth/me") return json({ user: { id: session.id, email: session.email, role: session.role } });
+    if (method === "GET" && path === "/api/admin/users") {
+      if (session.role !== "owner") return json({ error: "Only an owner can manage administrator accounts." }, 403);
+      const users = await env.DB.prepare("SELECT id,email,role,is_active,created_at,last_login_at FROM admin_users ORDER BY created_at").all();
+      return json({ users: users.results || [] });
+    }
+    if (method === "POST" && path === "/api/admin/invitations") {
+      if (session.role !== "owner") return json({ error: "Only an owner can invite administrators." }, 403);
+      const data = await body(request), validated = validateAdminInvitation(data);
+      if (!validated.ok) return json({ error: validated.error }, 400);
+      const existing = await env.DB.prepare("SELECT id FROM admin_users WHERE email=?").bind(validated.value.email).first();
+      if (existing) return json({ error: "An administrator with this email already exists." }, 409);
+      const pending = await env.DB.prepare("SELECT id FROM admin_invitations WHERE email=? AND used_at IS NULL AND expires_at>?").bind(validated.value.email, (/* @__PURE__ */ new Date()).toISOString()).first();
+      if (pending) return json({ error: "A valid invitation already exists for this email." }, 409);
+      const inviteToken = token(), id = uuid(), expires = new Date(Date.now() + 72 * 60 * 60 * 1e3).toISOString();
+      await env.DB.prepare("INSERT INTO admin_invitations(id,email,role,token_hash,expires_at,created_by) VALUES(?,?,?,?,?,?)").bind(id, validated.value.email, validated.value.role, await hash(inviteToken), expires, session.id).run();
+      await audit(env, session.id, "admin_invitation_created", "admin_invitation", id, { email: validated.value.email, role: validated.value.role });
+      return json({ ok: true, email: validated.value.email, role: validated.value.role, expires_at: expires, invite_url: url.origin + "/admin/accept-invite#invite=" + inviteToken }, 201);
+    }
+    if (method === "POST" && path.startsWith("/api/admin/users/") && path.endsWith("/disable")) {
+      if (session.role !== "owner") return json({ error: "Only an owner can manage administrator accounts." }, 403);
+      const targetId = path.split("/")[4];
+      if (!/^[0-9a-f-]{36}$/i.test(targetId) || targetId === session.id) return json({ error: "You cannot disable this account." }, 400);
+      const target = await env.DB.prepare("SELECT role FROM admin_users WHERE id=?").bind(targetId).first();
+      if (!target) return json({ error: "Administrator not found." }, 404);
+      await env.DB.batch([env.DB.prepare("UPDATE admin_users SET is_active=0 WHERE id=?").bind(targetId), env.DB.prepare("DELETE FROM admin_sessions WHERE admin_user_id=?").bind(targetId)]);
+      await audit(env, session.id, "admin_user_disabled", "admin_user", targetId);
+      return json({ ok: true });
+    }
     if (method === "GET" && path === "/api/admin/settings") {
       const row = await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();
       return json({ settings: row ? JSON.parse(row.value_json) : { delivery_enabled: false, collection_enabled: true, delivery_fee_kes: "", free_delivery_threshold_kes: "", delivery_areas: "", delivery_note: "", collection_instructions: "", business_hours: "", returns_policy: "", privacy_policy: "", terms: "" } });
@@ -202,7 +286,7 @@ async function api(request, env) {
     }
     if (method === "GET" && path === "/api/admin/overview") {
       const [products, orders] = await Promise.all([
-        env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
+        env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock,v.is_active FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
         env.DB.prepare("SELECT o.id,o.order_number,o.status,o.total_minor,o.created_at,o.fulfillment_method,o.delivery_address,o.customer_notes,c.full_name AS customer_name,c.phone AS customer_phone,c.email AS customer_email FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 100").all()
       ]);
       return json({ user: { id: session.id, email: session.email, role: session.role }, products: products.results || [], orders: orders.results || [] });
@@ -237,12 +321,13 @@ async function api(request, env) {
     const variantMatch = path.match(/^\/api\/admin\/variants\/([0-9a-f-]{36})$/i);
     if (method === "PUT" && variantMatch) {
       if (!["owner", "manager"].includes(session.role)) return json({ error: "You do not have permission to edit products." }, 403);
-      const data = await body(request), name = String(data.name || "").trim(), description = String(data.description || "").trim(), pack = String(data.pack_label || "").trim(), price = Number(data.price_minor), stock = Number(data.stock), active = data.is_active !== false;
-      if (name.length < 2 || name.length > 100 || !pack || pack.length > 40 || !Number.isSafeInteger(price) || price < 1 || price > 1e8 || !Number.isSafeInteger(stock) || stock < 0 || stock > 1e6) return json({ error: "Enter a valid name, pack size, price and stock." }, 400);
+      const data = await body(request), name = String(data.name || "").trim(), description = String(data.description || "").trim(), pack = String(data.pack_label || "").trim(), price = Number(data.price_minor), stock = Number(data.stock), active = data.is_active !== false, imageKey = data.image_key ? String(data.image_key) : null;
+      if (name.length < 2 || name.length > 100 || !pack || pack.length > 40 || imageKey && !/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(imageKey) || !Number.isSafeInteger(price) || price < 1 || price > 1e8 || !Number.isSafeInteger(stock) || stock < 0 || stock > 1e6) return json({ error: "Enter a valid name, pack size, price and stock." }, 400);
+      if (imageKey && !await env.MEDIA.head(imageKey)) return json({ error: "The uploaded image could not be found." }, 400);
       const current = await env.DB.prepare("SELECT v.stock,p.id AS product_id FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=?").bind(variantMatch[1]).first();
       if (!current) return json({ error: "Product pack not found." }, 404);
       const delta = stock - current.stock;
-      const statements = [env.DB.prepare("UPDATE products SET name=?,description=?,updated_at=? WHERE id=?").bind(name, description, (/* @__PURE__ */ new Date()).toISOString(), current.product_id), env.DB.prepare("UPDATE product_variants SET pack_label=?,price_minor=?,stock=?,is_active=? WHERE id=?").bind(pack, price, stock, active ? 1 : 0, variantMatch[1])];
+      const statements = [env.DB.prepare("UPDATE products SET name=?,description=?,image_key=COALESCE(?,image_key),updated_at=? WHERE id=?").bind(name, description, imageKey, (/* @__PURE__ */ new Date()).toISOString(), current.product_id), env.DB.prepare("UPDATE product_variants SET pack_label=?,price_minor=?,stock=?,is_active=? WHERE id=?").bind(pack, price, stock, active ? 1 : 0, variantMatch[1])];
       if (delta) statements.push(env.DB.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)").bind(uuid(), variantMatch[1], delta, "admin_stock_adjustment", session.id));
       try {
         await env.DB.batch(statements);
@@ -291,7 +376,9 @@ const index = { async fetch(request, env) {
     if (!object) return new Response("Not found", { status: 404 });
     return new Response(object.body, { headers: { "Content-Type": object.httpMetadata?.contentType || "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" } });
   }
-  const response = await env.ASSETS.fetch(request), headers = new Headers(response.headers);
+  const spaPaths = ["/", "/admin", "/admin/setup", "/admin/accept-invite"];
+  const assetRequest = spaPaths.includes(url.pathname) ? new Request(new URL("/index.html", request.url), request) : request;
+  const response = await env.ASSETS.fetch(assetRequest), headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
