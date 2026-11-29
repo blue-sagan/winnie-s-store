@@ -24,7 +24,7 @@ async function api(request,env){
   if(!equal(request.headers.get('x-setup-token')||'',env.ADMIN_SETUP_TOKEN))return json({error:'Invalid setup token.'},401);
   const data=await body(request),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<14||password.length>128)return json({error:'Use a valid email and a password of at least 14 characters.'},400);
-  const salt=token(24),id=uuid();await env.DB.prepare('INSERT INTO admin_users(id,email,password_hash,password_salt,role) VALUES(?,?,?,?,?)').bind(id,email,await derive(password,salt),salt,'owner').run();await audit(env,id,'initial_admin_created','admin_user',id,{email});return json({ok:true,message:'Owner account created. You can now sign in.'},201);
+  const salt=token(24),id=uuid(),passwordHash=await derive(password,salt);const created=await env.DB.prepare("INSERT INTO admin_users(id,email,password_hash,password_salt,role) SELECT ?,?,?,?,'owner' WHERE NOT EXISTS (SELECT 1 FROM admin_users)").bind(id,email,passwordHash,salt).run();if(!created.meta.changes)return json({error:'Initial admin setup has already been completed.'},409);await audit(env,id,'initial_admin_created','admin_user',id,{email});return json({ok:true,message:'Owner account created. You can now sign in.'},201);
  }
  if(method==='POST'&&path==='/api/auth/login'){
   const data=await body(request),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');
@@ -44,6 +44,10 @@ async function api(request,env){
  if(method==='POST'&&path==='/api/orders'){
   const data=await body(request),customer=data.customer||{},name=String(customer.name||'').trim(),mobile=phone(customer.phone),email=String(customer.email||'').trim().toLowerCase(),fulfillment=customer.delivery==='delivery'?'delivery':'collection',address=String(customer.address||'').trim(),notes=String(customer.notes||'').trim();
   if(name.length<2||name.length>100||!mobile||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(fulfillment==='delivery'&&address.length<4))return json({error:'Please check your name, Kenyan phone number and delivery details.'},400);
+  const ipHash=await hash(request.headers.get('cf-connecting-ip')||'unknown'),windowStart=Math.floor(Date.now()/60000)*60000;
+  const rate=await env.DB.prepare("INSERT INTO api_rate_limits(key_hash,window_start,hits) VALUES(?,?,1) ON CONFLICT(key_hash) DO UPDATE SET window_start=CASE WHEN api_rate_limits.window_start<excluded.window_start THEN excluded.window_start ELSE api_rate_limits.window_start END,hits=CASE WHEN api_rate_limits.window_start<excluded.window_start THEN 1 ELSE api_rate_limits.hits+1 END RETURNING hits").bind(ipHash,windowStart).first();
+  if(!rate||rate.hits>10)return json({error:'Too many order requests. Please wait a minute and try again.'},429,{'retry-after':'60'});
+  if(rate.hits===1)await env.DB.prepare('DELETE FROM api_rate_limits WHERE window_start<?').bind(windowStart-86400000).run();
   if(!Array.isArray(data.items)||data.items.length<1||data.items.length>20)return json({error:'Your bag is empty or has too many different items.'},400);
   const quantities=new Map();for(const item of data.items){const id=String(item.variant_id||''),qty=Number(item.quantity);if(!/^[0-9a-f-]{36}$/i.test(id)||!Number.isInteger(qty)||qty<1||qty>99)return json({error:'One of the items in your bag is invalid.'},400);quantities.set(id,(quantities.get(id)||0)+qty);}
   const lines=[];for(const [id,qty] of quantities){const item=await env.DB.prepare('SELECT v.id,v.pack_label,v.price_minor,v.stock,p.name FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND v.is_active=1 AND p.is_published=1').bind(id).first();if(!item||item.stock<qty)return json({error:'A selected pack is no longer available in that quantity. Refresh your bag.'},409);lines.push({...item,qty,total:item.price_minor*qty});}
