@@ -1,5 +1,5 @@
 import { imageExtension } from '../lib/image-validation.js';
-import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation, validateAdminPassword } from '../lib/domain.js';
+import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation, validateAdminPassword, validateAnalyticsEvent } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -14,6 +14,7 @@ const body=async request=>{if(!(request.headers.get('content-type')||'').include
 async function adminSession(request,env){const raw=cookie(request.headers.get('cookie'),'winnie_session');if(!raw)return null;return env.DB.prepare('SELECT s.id AS session_id,s.csrf_hash,s.expires_at,u.id,u.email,u.role FROM admin_sessions s JOIN admin_users u ON u.id=s.admin_user_id WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1').bind(await hash(raw),new Date().toISOString()).first();}
 async function csrf(request,session){const origin=request.headers.get('origin');if(origin&&new URL(origin).host!==request.headers.get('host'))return false;const supplied=request.headers.get('x-csrf-token');return Boolean(supplied&&equal(await hash(supplied),session.csrf_hash));}
 async function audit(env,actor,action,type,id,details={}){await env.DB.prepare('INSERT INTO audit_logs(id,actor_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)').bind(uuid(),actor,action,type,id||null,JSON.stringify(details)).run();}
+async function throttle(env,key,max,windowMs){const keyHash=await hash(key),windowStart=Math.floor(Date.now()/windowMs)*windowMs;const row=await env.DB.prepare('INSERT INTO api_rate_limits(key_hash,window_start,hits) VALUES(?,?,1) ON CONFLICT(key_hash) DO UPDATE SET window_start=CASE WHEN api_rate_limits.window_start<excluded.window_start THEN excluded.window_start ELSE api_rate_limits.window_start END,hits=CASE WHEN api_rate_limits.window_start<excluded.window_start THEN 1 ELSE api_rate_limits.hits+1 END RETURNING hits').bind(keyHash,windowStart).first();return row?.hits||max+1;}
 async function api(request,env){
  const url=new URL(request.url),path=url.pathname,method=request.method;
  if(method==='GET'&&path==='/api/health')return json({ok:true,service:'winnies-store-api'});
@@ -44,13 +45,16 @@ async function api(request,env){
   if(!env.RESEND_API_KEY||!env.EMAIL_FROM)return json({error:'Password reset email is not configured yet. Contact the store owner for assistance.'},503);
   const data=await body(request),email=String(data.email||'').trim().toLowerCase();
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return json({error:'Enter a valid email address.'},400);
+  const ipKey=await hash('password-reset:'+String(request.headers.get('cf-connecting-ip')||'unknown')),windowStart=Math.floor(Date.now()/900000)*900000;
+  const limit=await env.DB.prepare('INSERT INTO api_rate_limits(key_hash,window_start,hits) VALUES(?,?,1) ON CONFLICT(key_hash) DO UPDATE SET window_start=CASE WHEN api_rate_limits.window_start<excluded.window_start THEN excluded.window_start ELSE api_rate_limits.window_start END,hits=CASE WHEN api_rate_limits.window_start<excluded.window_start THEN 1 ELSE api_rate_limits.hits+1 END RETURNING hits').bind(ipKey,windowStart).first();
+  if(!limit||limit.hits>5)return json({error:'Too many password reset requests. Please wait 15 minutes and try again.'},429,{'retry-after':'900'});
   const user=await env.DB.prepare('SELECT id,email FROM admin_users WHERE email=? AND is_active=1').bind(email).first();
   if(user){
    const resetToken=token(),resetId=uuid(),expires=new Date(Date.now()+30*60*1000).toISOString();
    await env.DB.batch([env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE admin_user_id=? AND used_at IS NULL').bind(new Date().toISOString(),user.id),env.DB.prepare('INSERT INTO password_reset_tokens(id,admin_user_id,token_hash,expires_at) VALUES(?,?,?,?)').bind(resetId,user.id,await hash(resetToken),expires)]);
    const resetUrl=url.origin+'/admin/reset-password#token='+resetToken;
    const sent=await fetch('https://api.resend.com/emails',{method:'POST',headers:{'Authorization':'Bearer '+env.RESEND_API_KEY,'Content-Type':'application/json'},body:JSON.stringify({from:env.EMAIL_FROM,to:[user.email],subject:"Winnie's Store administrator password reset",html:"<p>A password reset was requested for your Winnie's Store administrator account.</p><p><a href='"+resetUrl+"'>Reset your password</a></p><p>This link expires in 30 minutes and can only be used once. If you did not request this, ignore this email.</p>"})});
-   if(!sent.ok){await env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=?').bind(new Date().toISOString(),resetId).run();console.error(JSON.stringify({event:'password_reset_email_failed',status:sent.status}));return json({error:'We could not send the reset email. Please contact store support.'},502);}
+   if(!sent.ok){await env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=?').bind(new Date().toISOString(),resetId).run();console.error(JSON.stringify({event:'password_reset_email_failed',status:sent.status}));return json({ok:true,message:'If an active administrator account matches that address, a reset link has been sent.'});}
   }
   return json({ok:true,message:'If an active administrator account matches that address, a password reset link has been sent.'});
  }
@@ -60,7 +64,7 @@ async function api(request,env){
   const reset=await env.DB.prepare('SELECT id,admin_user_id FROM password_reset_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at>?').bind(await hash(resetToken),new Date().toISOString()).first();
   if(!reset)return json({error:'This reset link is invalid or expired.'},401);
   const salt=token(24),passwordHash=await derive(password,salt),now=new Date().toISOString();
-  const results=await env.DB.batch([env.DB.prepare('UPDATE admin_users SET password_hash=?,password_salt=? WHERE id=? AND is_active=1').bind(passwordHash,salt,reset.admin_user_id),env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL AND expires_at>?').bind(now,reset.id,now),env.DB.prepare('DELETE FROM admin_sessions WHERE admin_user_id=?').bind(reset.admin_user_id)]);
+  const results=await env.DB.batch([env.DB.prepare('UPDATE admin_users SET password_hash=?,password_salt=? WHERE id=? AND is_active=1 AND EXISTS (SELECT 1 FROM password_reset_tokens WHERE id=? AND used_at IS NULL AND expires_at>?)').bind(passwordHash,salt,reset.admin_user_id,reset.id,now),env.DB.prepare('UPDATE password_reset_tokens SET used_at=? WHERE id=? AND used_at IS NULL AND expires_at>?').bind(now,reset.id,now),env.DB.prepare('DELETE FROM admin_sessions WHERE admin_user_id=?').bind(reset.admin_user_id)]);
   if(!results[0]?.meta?.changes||!results[1]?.meta?.changes)return json({error:'This reset link has already been used or expired.'},409);
   await audit(env,reset.admin_user_id,'admin_password_reset','admin_user',reset.admin_user_id);return json({ok:true,message:'Password updated. Sign in with your new password.'});
  }
@@ -79,6 +83,18 @@ async function api(request,env){
   const response=json({ok:true,user:{email:user.email,role:user.role}},200,{'set-cookie':'winnie_session='+sessionToken+'; HttpOnly; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString()});response.headers.append('set-cookie','winnie_csrf='+csrfToken+'; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString());return response;
  }
  if(method==='POST'&&path==='/api/auth/logout'){const session=await adminSession(request,env);if(session&&!await csrf(request,session))return json({error:'Invalid security token.'},403);if(session)await env.DB.prepare('DELETE FROM admin_sessions WHERE id=?').bind(session.session_id).run();const response=json({ok:true},200,{'set-cookie':'winnie_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});response.headers.append('set-cookie','winnie_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0');return response;}
+ if(method==='POST'&&path==='/api/telemetry'){
+  const data=await body(request),validated=validateAnalyticsEvent(data);if(!validated.ok)return json({error:validated.error},400);
+  const ip=String(request.headers.get('cf-connecting-ip')||'unknown'),hits=await throttle(env,'telemetry:'+ip,60,60000);if(hits>60)return json({error:'Event limit reached.'},429,{'retry-after':'60'});
+  await env.DB.prepare('INSERT INTO store_analytics_events(id,event_type,page_path,ip_hash) VALUES(?,?,?,?)').bind(uuid(),validated.value.event_type,validated.value.path,await hash(ip)).run();
+  if(hits===1)await env.DB.prepare("DELETE FROM store_analytics_events WHERE created_at<datetime('now','-90 days')").run();
+  return json({ok:true},202);
+ }
+ if(method==='POST'&&path==='/api/client-error'){
+  const data=await body(request),ip=String(request.headers.get('cf-connecting-ip')||'unknown'),hits=await throttle(env,'client-error:'+ip,20,60000);if(hits>20)return json({ok:false},429);
+  const message=String(data.message||'Client error').replace(/\s+/g,' ').slice(0,300),stack=String(data.stack||'').replace(/https?:[^ ]+/g,'[url]').replace(/(token|password|secret)[^ ]*/gi,'[redacted]').slice(0,1800);
+  console.error(JSON.stringify({event:'client_runtime_error',message,stack}));return json({ok:true},202);
+ }
  if(method==='POST'&&path==='/api/orders'){
   const data=await body(request),customer=data.customer||{},name=String(customer.name||'').trim(),mobile=phone(customer.phone),email=String(customer.email||'').trim().toLowerCase(),fulfillment=customer.delivery==='delivery'?'delivery':'collection',address=String(customer.address||'').trim(),notes=String(customer.notes||'').trim();
   if(name.length<2||name.length>100||!mobile||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(fulfillment==='delivery'&&address.length<4))return json({error:'Please check your name, Kenyan phone number and delivery details.'},400);
@@ -130,6 +146,11 @@ async function api(request,env){
    const target=await env.DB.prepare('SELECT role FROM admin_users WHERE id=?').bind(targetId).first();if(!target)return json({error:'Administrator not found.'},404);
    await env.DB.batch([env.DB.prepare('UPDATE admin_users SET is_active=0 WHERE id=?').bind(targetId),env.DB.prepare('DELETE FROM admin_sessions WHERE admin_user_id=?').bind(targetId)]);
    await audit(env,session.id,'admin_user_disabled','admin_user',targetId);return json({ok:true});
+  }
+  if(method==='GET'&&path==='/api/admin/analytics'){
+   const since=new Date(Date.now()-30*86400000).toISOString();
+   const [totals,daily]=await Promise.all([env.DB.prepare('SELECT event_type,COUNT(*) AS total FROM store_analytics_events WHERE created_at>=? GROUP BY event_type ORDER BY event_type').bind(since).all(),env.DB.prepare("SELECT date(created_at) AS day,event_type,COUNT(*) AS total FROM store_analytics_events WHERE created_at>=? GROUP BY date(created_at),event_type ORDER BY day DESC,event_type").bind(since).all()]);
+   return json({totals:totals.results||[],daily:daily.results||[],period_days:30});
   }
   if(method==='GET'&&path==='/api/admin/settings'){
    const row=await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();return json({settings:row?JSON.parse(row.value_json):{delivery_enabled:false,collection_enabled:true,delivery_fee_kes:'',free_delivery_threshold_kes:'',delivery_areas:'',delivery_note:'',collection_instructions:'',business_hours:'',returns_policy:'',privacy_policy:'',terms:''}});
