@@ -376,7 +376,7 @@ const index = { async fetch(request, env) {
     if (!object) return new Response("Not found", { status: 404 });
     return new Response(object.body, { headers: { "Content-Type": object.httpMetadata?.contentType || "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" } });
   }
-  const spaPaths = ["/", "/admin", "/admin/setup", "/admin/accept-invite"];
+  const spaPaths = ["/", "/admin", "/admin/setup", "/admin/accept-invite", "/admin/reset-password"];
   const assetRequest = spaPaths.includes(url.pathname) ? new Request(new URL("/index.html", request.url), request) : request;
   const response = await env.ASSETS.fetch(assetRequest), headers = new Headers(response.headers);
   headers.set("X-Content-Type-Options", "nosniff");

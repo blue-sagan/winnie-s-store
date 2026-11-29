@@ -16,6 +16,8 @@ export default defineConfig({
       DB: bindings.d1({ name: "winnie-store", id: "e51af4c7-be9a-4ba2-a0e6-9c8c278615ba" }),
       MEDIA: bindings.r2({ name: "winnie-store-assets" }),
       ADMIN_SETUP_TOKEN: bindings.secret(),
+      RESEND_API_KEY: bindings.secret(),
+      EMAIL_FROM: bindings.secret(),
     },
   },
 });
