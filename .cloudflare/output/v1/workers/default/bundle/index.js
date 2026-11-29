@@ -1,0 +1,214 @@
+const starts = (bytes, signature) => signature.every((value, index2) => bytes[index2] === value);
+const ascii = (bytes, start, end) => String.fromCharCode(...bytes.slice(start, end));
+function imageExtension(mime, bytes) {
+  if (!(bytes instanceof Uint8Array)) return null;
+  if (mime === "image/jpeg" && bytes.length >= 3 && starts(bytes, [255, 216, 255])) return "jpg";
+  if (mime === "image/png" && bytes.length >= 8 && starts(bytes, [137, 80, 78, 71, 13, 10, 26, 10])) return "png";
+  if (bytes.length < 12) return null;
+  if (mime === "image/webp" && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WEBP") return "webp";
+  if (mime === "image/avif" && ascii(bytes, 4, 8) === "ftyp" && ["avif", "avis"].includes(ascii(bytes, 8, 12))) return "avif";
+  return null;
+}
+const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers } });
+const uuid = () => crypto.randomUUID();
+const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
+const token = (size = 32) => {
+  const b = crypto.getRandomValues(new Uint8Array(size));
+  return btoa(String.fromCharCode(...b)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+};
+const hash = async (value) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value)));
+const derive = async (password, salt) => {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  return hex(await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode(salt), iterations: 31e4 }, key, 256));
+};
+const equal = (a, b) => {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+};
+const cookie = (header, key) => (header || "").split(";").map((x) => x.trim()).find((x) => x.startsWith(key + "="))?.slice(key.length + 1);
+const phone = (input) => {
+  const digits = String(input || "").replace(/\D/g, "");
+  const n = digits.startsWith("254") ? digits.slice(3) : digits.startsWith("0") ? digits.slice(1) : digits;
+  return /^[17]\d{8}$/.test(n) ? "+254" + n : null;
+};
+const slug = (input) => input.toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60);
+const body = async (request) => {
+  if (!(request.headers.get("content-type") || "").includes("application/json")) throw Error("Expected JSON.");
+  const raw = await request.text();
+  if (raw.length > 2e4) throw Error("Request too large.");
+  return JSON.parse(raw);
+};
+async function adminSession(request, env) {
+  const raw = cookie(request.headers.get("cookie"), "winnie_session");
+  if (!raw) return null;
+  return env.DB.prepare("SELECT s.id AS session_id,s.csrf_hash,s.expires_at,u.id,u.email,u.role FROM admin_sessions s JOIN admin_users u ON u.id=s.admin_user_id WHERE s.token_hash=? AND s.expires_at>? AND u.is_active=1").bind(await hash(raw), (/* @__PURE__ */ new Date()).toISOString()).first();
+}
+async function csrf(request, session) {
+  const origin = request.headers.get("origin");
+  if (origin && new URL(origin).host !== request.headers.get("host")) return false;
+  const supplied = request.headers.get("x-csrf-token");
+  return Boolean(supplied && equal(await hash(supplied), session.csrf_hash));
+}
+async function audit(env, actor, action, type, id, details = {}) {
+  await env.DB.prepare("INSERT INTO audit_logs(id,actor_id,action,entity_type,entity_id,details_json) VALUES(?,?,?,?,?,?)").bind(uuid(), actor, action, type, id || null, JSON.stringify(details)).run();
+}
+async function api(request, env) {
+  const url = new URL(request.url), path = url.pathname, method = request.method;
+  if (method === "GET" && path === "/api/health") return json({ ok: true, service: "winnies-store-api" });
+  if (method === "GET" && path === "/api/products") {
+    const rows = await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN " / media / "||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor").all();
+    return json({ products: rows.results || [] }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
+  }
+  if (method === "POST" && path === "/api/auth/setup") {
+    if (!env.ADMIN_SETUP_TOKEN) return json({ error: "Initial admin setup is disabled. Configure the one-time setup secret." }, 503);
+    const total = await env.DB.prepare("SELECT COUNT(*) AS n FROM admin_users").first();
+    if (total.n) return json({ error: "Initial setup has already been completed." }, 409);
+    if (!equal(request.headers.get("x-setup-token") || "", env.ADMIN_SETUP_TOKEN)) return json({ error: "Invalid setup token." }, 401);
+    const data = await body(request), email = String(data.email || "").trim().toLowerCase(), password = String(data.password || "");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || password.length < 14 || password.length > 128) return json({ error: "Use a valid email and a password of at least 14 characters." }, 400);
+    const salt = token(24), id = uuid();
+    await env.DB.prepare("INSERT INTO admin_users(id,email,password_hash,password_salt,role) VALUES(?,?,?,?,?)").bind(id, email, await derive(password, salt), salt, "owner").run();
+    await audit(env, id, "initial_admin_created", "admin_user", id, { email });
+    return json({ ok: true, message: "Owner account created. You can now sign in." }, 201);
+  }
+  if (method === "POST" && path === "/api/auth/login") {
+    const data = await body(request), email = String(data.email || "").trim().toLowerCase(), password = String(data.password || "");
+    const emailKey = await hash(email), ipKey = await hash(request.headers.get("cf-connecting-ip") || "unknown"), since = new Date(Date.now() - 15 * 60 * 1e3).toISOString();
+    const attempts = await env.DB.prepare("SELECT COUNT(*) AS n FROM login_attempts WHERE email_key=? AND ip_key=? AND succeeded=0 AND created_at>?").bind(emailKey, ipKey, since).first();
+    if (attempts.n >= 8) return json({ error: "Too many sign-in attempts. Please wait 15 minutes and try again." }, 429, { "retry-after": "900" });
+    const user = await env.DB.prepare("SELECT id,email,password_hash,password_salt,role FROM admin_users WHERE email=? AND is_active=1").bind(email).first();
+    const valid = Boolean(user && equal(await derive(password, user.password_salt), user.password_hash));
+    await env.DB.prepare("INSERT INTO login_attempts(id,email_key,ip_key,succeeded) VALUES(?,?,?,?)").bind(uuid(), emailKey, ipKey, valid ? 1 : 0).run();
+    if (!valid) return json({ error: "Email or password is incorrect." }, 401);
+    const sessionToken = token(), csrfToken = token(24), expires = new Date(Date.now() + 8 * 60 * 60 * 1e3).toISOString();
+    await env.DB.prepare("INSERT INTO admin_sessions(id,admin_user_id,token_hash,csrf_hash,expires_at) VALUES(?,?,?,?,?)").bind(uuid(), user.id, await hash(sessionToken), await hash(csrfToken), expires).run();
+    await env.DB.prepare("UPDATE admin_users SET last_login_at=? WHERE id=?").bind((/* @__PURE__ */ new Date()).toISOString(), user.id).run();
+    const response = json({ ok: true, user: { email: user.email, role: user.role } }, 200, { "set-cookie": "winnie_session=" + sessionToken + "; HttpOnly; Secure; SameSite=Strict; Path=/; Expires=" + new Date(expires).toUTCString() });
+    response.headers.append("set-cookie", "winnie_csrf=" + csrfToken + "; Secure; SameSite=Strict; Path=/; Expires=" + new Date(expires).toUTCString());
+    return response;
+  }
+  if (method === "POST" && path === "/api/auth/logout") {
+    const session2 = await adminSession(request, env);
+    if (session2 && !await csrf(request, session2)) return json({ error: "Invalid security token." }, 403);
+    if (session2) await env.DB.prepare("DELETE FROM admin_sessions WHERE id=?").bind(session2.session_id).run();
+    const response = json({ ok: true }, 200, { "set-cookie": "winnie_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0" });
+    response.headers.append("set-cookie", "winnie_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0");
+    return response;
+  }
+  if (method === "POST" && path === "/api/orders") {
+    const data = await body(request), customer = data.customer || {}, name = String(customer.name || "").trim(), mobile = phone(customer.phone), email = String(customer.email || "").trim().toLowerCase(), fulfillment = customer.delivery === "delivery" ? "delivery" : "collection", address = String(customer.address || "").trim(), notes = String(customer.notes || "").trim();
+    if (name.length < 2 || name.length > 100 || !mobile || email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || fulfillment === "delivery" && address.length < 4) return json({ error: "Please check your name, Kenyan phone number and delivery details." }, 400);
+    if (!Array.isArray(data.items) || data.items.length < 1 || data.items.length > 20) return json({ error: "Your bag is empty or has too many different items." }, 400);
+    const quantities = /* @__PURE__ */ new Map();
+    for (const item of data.items) {
+      const id = String(item.variant_id || ""), qty = Number(item.quantity);
+      if (!/^[0-9a-f-]{36}$/i.test(id) || !Number.isInteger(qty) || qty < 1 || qty > 99) return json({ error: "One of the items in your bag is invalid." }, 400);
+      quantities.set(id, (quantities.get(id) || 0) + qty);
+    }
+    const lines = [];
+    for (const [id, qty] of quantities) {
+      const item = await env.DB.prepare("SELECT v.id,v.pack_label,v.price_minor,v.stock,p.name FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND v.is_active=1 AND p.is_published=1").bind(id).first();
+      if (!item || item.stock < qty) return json({ error: "A selected pack is no longer available in that quantity. Refresh your bag." }, 409);
+      lines.push({ ...item, qty, total: item.price_minor * qty });
+    }
+    const subtotal = lines.reduce((sum, item) => sum + item.total, 0);
+    if (!Number.isSafeInteger(subtotal)) return json({ error: "Order total is invalid." }, 400);
+    const existing = await env.DB.prepare("SELECT id FROM customers WHERE phone=?").bind(mobile).first(), customerId = existing?.id || uuid(), orderId = uuid();
+    const orderNumber = "WNS-" + (/* @__PURE__ */ new Date()).toISOString().slice(2, 10).replaceAll("-", "") + "-" + token(4).toUpperCase();
+    const statements = [existing ? env.DB.prepare("UPDATE customers SET full_name=?,email=COALESCE(?,email) WHERE id=?").bind(name, email || null, customerId) : env.DB.prepare("INSERT INTO customers(id,full_name,phone,email) VALUES(?,?,?,?)").bind(customerId, name, mobile, email || null)];
+    statements.push(env.DB.prepare("INSERT INTO orders(id,order_number,customer_id,fulfillment_method,delivery_address,customer_notes,subtotal_minor,total_minor) VALUES(?,?,?,?,?,?,?,?)").bind(orderId, orderNumber, customerId, fulfillment, address || null, notes || null, subtotal, subtotal));
+    for (const line of lines) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,variant_id,product_name_snapshot,pack_label_snapshot,unit_price_minor,quantity,line_total_minor) VALUES(?,?,?,?,?,?,?,?)").bind(uuid(), orderId, line.id, line.name, line.pack_label, line.price_minor, line.qty, line.total));
+    try {
+      await env.DB.batch(statements);
+    } catch (error) {
+      if (String(error.message).includes("INSUFFICIENT_STOCK")) return json({ error: "A pack has just sold out. Refresh your bag and try again." }, 409);
+      throw error;
+    }
+    return json({ ok: true, order_number: orderNumber, total_minor: subtotal, payment: "not_collected", message: "Order request received. Winnie will confirm availability and delivery with you." }, 201);
+  }
+  const session = await adminSession(request, env);
+  if (path.startsWith("/api/admin/") || path === "/api/auth/me") {
+    if (!session) return json({ error: "Please sign in to continue." }, 401);
+    if (method !== "GET" && !await csrf(request, session)) return json({ error: "Your security token has expired. Refresh and try again." }, 403);
+    if (method === "GET" && path === "/api/auth/me") return json({ user: { id: session.id, email: session.email, role: session.role } });
+    if (method === "GET" && path === "/api/admin/overview") {
+      const [products, orders] = await Promise.all([
+        env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN " / media / "||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
+        env.DB.prepare("SELECT o.id,o.order_number,o.status,o.total_minor,o.created_at,c.full_name AS customer_name FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 100").all()
+      ]);
+      return json({ user: { id: session.id, email: session.email, role: session.role }, products: products.results || [], orders: orders.results || [] });
+    }
+    if (method === "POST" && path === "/api/admin/uploads") {
+      if (!["owner", "manager"].includes(session.role)) return json({ error: "You do not have permission to upload images." }, 403);
+      const form = await request.formData(), file = form.get("image");
+      if (!(file instanceof File) || file.size < 1 || file.size > 5 * 1024 * 1024) return json({ error: "Choose an image smaller than 5 MB." }, 400);
+      const bytes = new Uint8Array(await file.arrayBuffer()), extension = imageExtension(file.type, bytes);
+      if (!extension) return json({ error: "Use a valid JPEG, PNG, WebP or AVIF image." }, 415);
+      const key = "products/" + uuid() + "." + extension;
+      await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: file.type, cacheControl: "public, max-age=31536000, immutable" } });
+      await audit(env, session.id, "product_image_uploaded", "media", key, { contentType: file.type, size: file.size });
+      return json({ ok: true, image_key: key }, 201);
+    }
+    if (method === "POST" && path === "/api/admin/products") {
+      if (!["owner", "manager"].includes(session.role)) return json({ error: "You do not have permission to manage products." }, 403);
+      const data = await body(request), name = String(data.name || "").trim(), description = String(data.description || "").trim(), pack = String(data.pack_label || "").trim(), price = Number(data.price_minor), stock = Number(data.stock), imageKey = data.image_key ? String(data.image_key) : null;
+      if (name.length < 2 || name.length > 100 || !pack || pack.length > 40 || imageKey && !/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(imageKey) || !Number.isSafeInteger(price) || price < 1 || price > 1e8 || !Number.isSafeInteger(stock) || stock < 0 || stock > 1e6) return json({ error: "Enter a product name, pack label, valid price and stock quantity." }, 400);
+      if (imageKey && !await env.MEDIA.head(imageKey)) return json({ error: "The uploaded image could not be found. Please upload it again." }, 400);
+      const productId = uuid(), variantId = uuid();
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO products(id,name,slug,description,image_key,is_published) VALUES(?,?,?,?,?,1)").bind(productId, name, slug(name) + "-" + productId.slice(0, 6), description, imageKey),
+        env.DB.prepare("INSERT INTO product_variants(id,product_id,pack_label,price_minor,stock) VALUES(?,?,?,?,?)").bind(variantId, productId, pack, price, stock),
+        env.DB.prepare("INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)").bind(uuid(), variantId, stock, "initial_stock", session.id)
+      ]);
+      await audit(env, session.id, "product_created", "product", productId, { name, pack, price, stock });
+      return json({ ok: true, product_id: productId, variant_id: variantId }, 201);
+    }
+    const match = path.match(/^\/api\/admin\/orders\/([0-9a-f-]{36})\/status$/i);
+    if (method === "POST" && match) {
+      if (!["owner", "manager"].includes(session.role)) return json({ error: "You do not have permission to update orders." }, 403);
+      const data = await body(request), allowed = ["confirmed", "processing", "ready_for_collection", "out_for_delivery", "completed", "cancelled"];
+      if (!allowed.includes(data.status)) return json({ error: "Invalid order status." }, 400);
+      const result = await env.DB.prepare("UPDATE orders SET status=?,updated_at=? WHERE id=? AND status<>?").bind(data.status, (/* @__PURE__ */ new Date()).toISOString(), match[1], data.status).run();
+      if (!result.meta.changes) return json({ error: "Order not found or unchanged." }, 404);
+      await audit(env, session.id, "order_status_updated", "order", match[1], { status: data.status });
+      return json({ ok: true });
+    }
+  }
+  return json({ error: "Not found." }, 404);
+}
+const index = { async fetch(request, env) {
+  const url = new URL(request.url);
+  if (url.pathname.startsWith("/api/")) {
+    try {
+      return await api(request, env);
+    } catch (error) {
+      console.error(JSON.stringify({ event: "api_error", path: url.pathname, message: error.message }));
+      return json({ error: "Something went wrong. Please try again." }, 500);
+    }
+  }
+  if (url.pathname.startsWith("/media/")) {
+    let key;
+    try {
+      key = decodeURIComponent(url.pathname.slice("/media/".length));
+    } catch {
+      return new Response("Not found", { status: 404 });
+    }
+    if (!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(key)) return new Response("Not found", { status: 404 });
+    const object = await env.MEDIA.get(key);
+    if (!object) return new Response("Not found", { status: 404 });
+    return new Response(object.body, { headers: { "Content-Type": object.httpMetadata?.contentType || "application/octet-stream", "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" } });
+  }
+  const response = await env.ASSETS.fetch(request), headers = new Headers(response.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+  headers.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+} };
+const workerEntry = index ?? {};
+export {
+  workerEntry as default
+};
+//# sourceMappingURL=index.js.map
