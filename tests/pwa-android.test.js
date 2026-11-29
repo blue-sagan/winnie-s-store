@@ -6,7 +6,7 @@ const read = path => readFile(new URL(path, import.meta.url), 'utf8');
 
 test('HTML head uses real markup lines rather than escaped newline text', async () => {
   const html = await read('../index.html');
-  assert.doesNotMatch(html, /\\\\n\\s*<(?:meta|link)/);
+  assert.equal(html.includes(String.fromCharCode(92) + 'n    <meta'), false);
   assert.match(html, /<link rel="manifest" href="\/manifest.webmanifest"/);
 });
 
@@ -36,7 +36,7 @@ test('Android wrapper is HTTPS-only and keeps a secure WebView boundary', async 
   const activity = await read('../android/app/src/main/java/ke/co/winniestore/app/MainActivity.kt');
   assert.match(manifest, /android\.permission\.INTERNET/);
   assert.match(manifest, /usesCleartextTraffic="false"/);
-  assert.match(activity, /SAFE_BROWSING_ENABLE/);
+  assert.match(activity, /safeBrowsingEnabled = true/);
   assert.match(activity, /MIXED_CONTENT_NEVER_ALLOW/);
   assert.match(activity, /https:\/\/winnies-store\.melyqrapay\.workers\.dev/);
 });

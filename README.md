@@ -85,3 +85,23 @@ The GitHub Actions deployment workflow expects repository secrets `CLOUDFLARE_AP
 
 ## Current scope
 The storefront, cart, order-request API, admin sign-in, product entry, R2 product-image upload/delivery, order overview, administrator invitation and password-reset endpoints, public privacy/terms pages, custom 404, sitemap/robots, D1 schema and stock-reservation safeguards are implemented. Local API tests confirmed catalogue reads, database-priced order creation, stock reservation, rejection of an over-stock order, stock restoration on cancellation, and the public-order rate limit. Admin order transitions are restricted to valid forward steps. The production Worker is not deployed and no owner account, real product catalogue, Daraja credentials, delivery configuration, customer accounts/loyalty, or review moderation has been configured.
+
+## Install Winnie’s Store as an app
+
+### Installable web app (PWA)
+The storefront is configured as an installable PWA with a standalone display mode, Android-sized PNG icons and an offline app-shell fallback. After the Cloudflare Worker is deployed over HTTPS:
+- **Android / Chrome:** open the store URL, open the browser menu and choose **Install app** or **Add to Home screen**.
+- **iPhone / iPad:** open the store in Safari, tap **Share**, then **Add to Home Screen**.
+
+The storefront and product catalogue can be cached for a return visit; checkout, stock checks, administration and order submission still require an internet connection.
+
+### Native Android APK
+The `android/` folder contains a lightweight Android WebView app. It opens the same HTTPS store URL and uses the same Cloudflare API and database, so there is one catalogue and one order history. It supports admin image selection, Android back navigation and external links. It blocks clear-text traffic, mixed content and invalid TLS certificates.
+
+A GitHub Actions workflow named **Build Winnie's Store Android APK** builds a directly installable debug APK whenever the Android wrapper/PWA shell changes on `main`. It can also be run manually:
+1. Open GitHub → **Actions** → **Build Winnie's Store Android APK**.
+2. Select **Run workflow** and keep version `1.0.0` (or choose a version).
+3. When the build finishes, download the `winnies-store-android-1.0.0` artifact and extract `app-debug.apk`.
+4. Transfer the APK to the Android device and install it. Android may ask you to allow installs from the file manager/browser used to open it.
+
+The Android application ID is `ke.co.winniestore.app`. The workflow artifact is a debug-signed testing APK, not a Play Store release; a separately protected release-signing key and Play listing are required before public store distribution. The Android wrapper points to `https://winnies-store.melyqrapay.workers.dev/`; it will show the connection error until the production Worker is deployed and reachable. The APK does not create a second database or bypass the existing server-side order and admin checks.
