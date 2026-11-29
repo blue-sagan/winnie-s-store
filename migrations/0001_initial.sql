@@ -54,7 +54,7 @@ CREATE TABLE IF NOT EXISTS order_items (
 );
 CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
 CREATE TRIGGER IF NOT EXISTS order_item_reserve_stock BEFORE INSERT ON order_items BEGIN
- SELECT CASE WHEN (SELECT stock FROM product_variants WHERE id=NEW.variant_id AND is_active=1)<NEW.quantity THEN RAISE(ABORT,'INSUFFICIENT_STOCK') END;
+ SELECT CASE WHEN COALESCE((SELECT stock FROM product_variants WHERE id=NEW.variant_id AND is_active=1),-1)<NEW.quantity THEN RAISE(ABORT,'INSUFFICIENT_STOCK') END;
 END;
 CREATE TRIGGER IF NOT EXISTS order_item_decrement_stock AFTER INSERT ON order_items BEGIN
  UPDATE product_variants SET stock=stock-NEW.quantity WHERE id=NEW.variant_id;
