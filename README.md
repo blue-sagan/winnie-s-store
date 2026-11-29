@@ -41,19 +41,11 @@ cf d1 migrations apply <DATABASE_ID>
 ## First owner account
 Admin access is invitation-only; there is no public admin registration.
 
-1. Configure the one-time Worker secret `ADMIN_SETUP_TOKEN` with a long random value. Never commit it.
-2. Send a one-time POST request to `/api/auth/setup` with JSON `{"email":"owner@example.com","password":"a-long-unique-password"}` and header `X-Setup-Token: <the secret>`.
-3. The endpoint only works while the admin table is empty. After the owner account is created, the setup endpoint permanently closes.
-4. Sign in at `/admin`.
-
-Example (run in a trusted terminal; replace the values and site origin):
-
-```bash
-curl -X POST "https://YOUR-STORE-DOMAIN/api/auth/setup" \\
-  -H "Content-Type: application/json" \\
-  -H "X-Setup-Token: YOUR_ONE_TIME_SETUP_SECRET" \\
-  --data '{"email":"owner@example.com","password":"YOUR_LONG_UNIQUE_PASSWORD"}'
-```
+1. Configure the Worker secret `ADMIN_SETUP_TOKEN` with a cryptographically random value of at least 32 bytes. Never commit or reuse it.
+2. Give the owner the one-time setup URL `https://YOUR-STORE-DOMAIN/admin/setup#setup=YOUR_ONE_TIME_SETUP_SECRET` over a private channel.
+3. Winnie sets her own password on that page (minimum 14 characters). The browser sends the token only in the `X-Setup-Token` header; it is not sent in the URL request.
+4. The endpoint only works while the admin table is empty. After the owner account is created, setup permanently closes.
+5. Sign in at `/admin`.
 
 ## Store operations and safeguards
 - Product prices, pack labels and stock are entered by the owner in the admin area; no prices or stock are pre-filled.
@@ -62,7 +54,8 @@ curl -X POST "https://YOUR-STORE-DOMAIN/api/auth/setup" \\
 - Stock is reserved transactionally when an order request is accepted; cancelling an order restores stock through a database trigger.
 - Customer checkout creates an order request only. No payment is collected or marked paid.
 - Daraja STK Push must remain disabled until Safaricom credentials, callback URL, and server-to-server transaction verification are configured and tested.
-- Delivery fees, service areas, terms, policies, and product images must be configured from verified business information.
+- Delivery fees, service areas, business hours, collection instructions, returns/refunds, privacy and terms are configurable in Admin → Settings. Delivery is disabled until a real whole-KSh fee is entered and saved.
+- Product names can share multiple pack variants; each variant has independently editable pack label, price, stock and active state. Product photographs can be uploaded or replaced from the admin catalogue.
 - Never put Cloudflare, Daraja, or setup secrets in browser code or Git.
 
 ## Current scope

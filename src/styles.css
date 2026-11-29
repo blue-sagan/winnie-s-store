@@ -9,3 +9,4 @@
 .admin-variant-form{grid-column:1/-1;padding:16px;background:#f8f7f1;border:1px solid #ece9df}
 .admin-variant-form .admin-form-row{grid-template-columns:repeat(3,minmax(0,1fr))}
 @media(max-width:700px){.admin-variant-form .admin-form-row{grid-template-columns:1fr}.admin-check{font-size:10px!important}}
+.admin-product-thumb{width:54px;height:54px;object-fit:cover;border-radius:3px;margin-bottom:8px;border:1px solid #e7e4da}

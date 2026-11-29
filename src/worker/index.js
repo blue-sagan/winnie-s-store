@@ -109,12 +109,12 @@ async function api(request,env){
   const variantMatch=path.match(/^\/api\/admin\/variants\/([0-9a-f-]{36})$/i);
   if(method==='PUT'&&variantMatch){
    if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to edit products.'},403);
-   const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock),active=data.is_active!==false;
-   if(name.length<2||name.length>100||!pack||pack.length>40||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a valid name, pack size, price and stock.'},400);
+   const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock),active=data.is_active!==false,imageKey=data.image_key?String(data.image_key):null;
+   if(name.length<2||name.length>100||!pack||pack.length>40||(imageKey&&!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(imageKey))||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a valid name, pack size, price and stock.'},400);if(imageKey&&!await env.MEDIA.head(imageKey))return json({error:'The uploaded image could not be found.'},400);
    const current=await env.DB.prepare('SELECT v.stock,p.id AS product_id FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=?').bind(variantMatch[1]).first();
    if(!current)return json({error:'Product pack not found.'},404);
    const delta=stock-current.stock;
-   const statements=[env.DB.prepare('UPDATE products SET name=?,description=?,updated_at=? WHERE id=?').bind(name,description,new Date().toISOString(),current.product_id),env.DB.prepare('UPDATE product_variants SET pack_label=?,price_minor=?,stock=?,is_active=? WHERE id=?').bind(pack,price,stock,active?1:0,variantMatch[1])];
+   const statements=[env.DB.prepare('UPDATE products SET name=?,description=?,image_key=COALESCE(?,image_key),updated_at=? WHERE id=?').bind(name,description,imageKey,new Date().toISOString(),current.product_id),env.DB.prepare('UPDATE product_variants SET pack_label=?,price_minor=?,stock=?,is_active=? WHERE id=?').bind(pack,price,stock,active?1:0,variantMatch[1])];
    if(delta)statements.push(env.DB.prepare('INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)').bind(uuid(),variantMatch[1],delta,'admin_stock_adjustment',session.id));
    try{await env.DB.batch(statements);}catch(error){if(String(error.message).includes('UNIQUE'))return json({error:'That pack size already exists for this product.'},409);throw error;}
    await audit(env,session.id,'product_variant_updated','product_variant',variantMatch[1],{name,pack,price,stock,stockDelta:delta,active});return json({ok:true});
