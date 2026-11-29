@@ -62,7 +62,7 @@ async function api(request,env){
   if(method==='GET'&&path==='/api/auth/me')return json({user:{id:session.id,email:session.email,role:session.role}});
   if(method==='GET'&&path==='/api/admin/overview'){
    const [products,orders]=await Promise.all([
-    env.DB.prepare('SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,p.image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC').all(),
+    env.DB.prepare('SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC').all(),
     env.DB.prepare('SELECT o.id,o.order_number,o.status,o.total_minor,o.created_at,c.full_name AS customer_name FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 100').all()
    ]);return json({user:{id:session.id,email:session.email,role:session.role},products:products.results||[],orders:orders.results||[]});
   }
@@ -81,8 +81,9 @@ async function api(request,env){
    if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to manage products.'},403);
    const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock),imageKey=data.image_key?String(data.image_key):null;
    if(name.length<2||name.length>100||!pack||pack.length>40||(imageKey&&!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(imageKey))||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a product name, pack label, valid price and stock quantity.'},400);
+   if(imageKey&&!await env.MEDIA.head(imageKey))return json({error:'The uploaded image could not be found. Please upload it again.'},400);
    const productId=uuid(),variantId=uuid();await env.DB.batch([
-    env.DB.prepare('INSERT INTO products(id,name,slug,description,is_published) VALUES(?,?,?,?,1)').bind(productId,name,slug(name)+'-'+productId.slice(0,6),description),
+    env.DB.prepare('INSERT INTO products(id,name,slug,description,image_key,is_published) VALUES(?,?,?,?,?,1)').bind(productId,name,slug(name)+'-'+productId.slice(0,6),description,imageKey),
     env.DB.prepare('INSERT INTO product_variants(id,product_id,pack_label,price_minor,stock) VALUES(?,?,?,?,?)').bind(variantId,productId,pack,price,stock),
     env.DB.prepare('INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)').bind(uuid(),variantId,stock,'initial_stock',session.id)
    ]);await audit(env,session.id,'product_created','product',productId,{name,pack,price,stock});return json({ok:true,product_id:productId,variant_id:variantId},201);
