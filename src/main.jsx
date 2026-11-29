@@ -114,5 +114,7 @@ function Admin() {
 }
 function AdminOrders({ orders }) { return <div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>REFERENCE</th><th>CUSTOMER</th><th>DATE</th><th>STATUS</th><th>TOTAL</th></tr></thead><tbody>{orders.map(o => <tr key={o.id}><td>{o.order_number}</td><td>{o.customer_name}</td><td>{new Date(o.created_at).toLocaleDateString('en-KE')}</td><td><span className="order-status">{o.status}</span></td><td>{formatKES(o.total_minor)}</td></tr>)}</tbody></table></div>; }
 
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+
 const isAdmin = window.location.pathname.startsWith('/admin');
 createRoot(document.getElementById('root')).render(isAdmin ? <Admin/> : <App/>);
