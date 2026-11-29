@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatKES, normalizeKenyanPhone, calculateLineTotal, canPurchase } from '../src/lib/domain.js';
+import { formatKES, normalizeKenyanPhone, calculateLineTotal, canPurchase, canTransitionOrder } from '../src/lib/domain.js';
 
 test('formats integer minor units as Kenyan shillings without floating point drift', () => {
   assert.equal(formatKES(123456), 'KSh 1,234.56');
@@ -23,4 +23,12 @@ test('prevents checkout for unpublished, unavailable or insufficient-stock varia
   assert.equal(canPurchase({ published: true, active: true, stock: 4 }, 3), true);
   assert.equal(canPurchase({ published: false, active: true, stock: 4 }, 1), false);
   assert.equal(canPurchase({ published: true, active: true, stock: 1 }, 2), false);
+});
+
+test('allows only valid forward order status transitions', () => {
+  assert.equal(canTransitionOrder('pending_confirmation', 'confirmed'), true);
+  assert.equal(canTransitionOrder('processing', 'out_for_delivery'), true);
+  assert.equal(canTransitionOrder('completed', 'processing'), false);
+  assert.equal(canTransitionOrder('cancelled', 'confirmed'), false);
+  assert.equal(canTransitionOrder('unknown', 'completed'), false);
 });
