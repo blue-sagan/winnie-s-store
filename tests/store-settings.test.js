@@ -20,6 +20,10 @@ test('accepts an unconfigured store without inventing delivery fees or policies'
   assert.deepEqual(validateStoreSettings(valid), { ok: true, value: valid });
 });
 
+test('accepts a configured whole-number delivery fee', () => {
+  assert.equal(validateStoreSettings({ ...valid, delivery_enabled: true, delivery_fee_kes: '120' }).ok, true);
+});
+
 test('rejects delivery being enabled without a configured fee', () => {
   assert.equal(validateStoreSettings({ ...valid, delivery_enabled: true }).ok, false);
 });

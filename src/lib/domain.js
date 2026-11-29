@@ -57,8 +57,8 @@ export function validateStoreSettings(input) {
   if (!input.delivery_enabled && !input.collection_enabled) return { ok: false, error: 'At least one fulfilment option must remain available.' };
   const fee = String(input.delivery_fee_kes ?? '').trim();
   const threshold = String(input.free_delivery_threshold_kes ?? '').trim();
-  if (input.delivery_enabled && (!/^\\d{1,7}$/.test(fee) || Number(fee) > 1000000)) return { ok: false, error: 'Enter a whole-number delivery fee in KSh before enabling delivery.' };
-  if (threshold && (!/^\\d{1,7}$/.test(threshold) || Number(threshold) > 1000000)) return { ok: false, error: 'Enter a valid whole-number free-delivery threshold in KSh.' };
+  if (input.delivery_enabled && (!/^\d{1,7}$/.test(fee) || Number(fee) > 1000000)) return { ok: false, error: 'Enter a whole-number delivery fee in KSh before enabling delivery.' };
+  if (threshold && (!/^\d{1,7}$/.test(threshold) || Number(threshold) > 1000000)) return { ok: false, error: 'Enter a valid whole-number free-delivery threshold in KSh.' };
   const value = { delivery_enabled: input.delivery_enabled, collection_enabled: input.collection_enabled, delivery_fee_kes: fee, free_delivery_threshold_kes: threshold };
   for (const field of fields) {
     const text = String(input[field] ?? '');
