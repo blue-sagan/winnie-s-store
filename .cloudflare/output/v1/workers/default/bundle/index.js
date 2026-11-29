@@ -9,6 +9,18 @@ function imageExtension(mime, bytes) {
   if (mime === "image/avif" && ascii(bytes, 4, 8) === "ftyp" && ["avif", "avis"].includes(ascii(bytes, 8, 12))) return "avif";
   return null;
 }
+const ORDER_TRANSITIONS = Object.freeze({
+  pending_confirmation: ["confirmed", "cancelled"],
+  confirmed: ["processing", "cancelled"],
+  processing: ["ready_for_collection", "out_for_delivery", "cancelled"],
+  ready_for_collection: ["completed", "cancelled"],
+  out_for_delivery: ["completed", "cancelled"],
+  completed: [],
+  cancelled: []
+});
+function canTransitionOrder(current, next) {
+  return Boolean(ORDER_TRANSITIONS[current]?.includes(next));
+}
 const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...headers } });
 const uuid = () => crypto.randomUUID();
 const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -58,7 +70,7 @@ async function api(request, env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
   if (method === "GET" && path === "/api/health") return json({ ok: true, service: "winnies-store-api" });
   if (method === "GET" && path === "/api/products") {
-    const rows = await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN " / media / "||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor").all();
+    const rows = await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor").all();
     return json({ products: rows.results || [] }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
   }
   if (method === "POST" && path === "/api/auth/setup") {
@@ -135,7 +147,7 @@ async function api(request, env) {
     if (method === "GET" && path === "/api/auth/me") return json({ user: { id: session.id, email: session.email, role: session.role } });
     if (method === "GET" && path === "/api/admin/overview") {
       const [products, orders] = await Promise.all([
-        env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN " / media / "||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
+        env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
         env.DB.prepare("SELECT o.id,o.order_number,o.status,o.total_minor,o.created_at,c.full_name AS customer_name FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 100").all()
       ]);
       return json({ user: { id: session.id, email: session.email, role: session.role }, products: products.results || [], orders: orders.results || [] });
@@ -170,9 +182,12 @@ async function api(request, env) {
       if (!["owner", "manager"].includes(session.role)) return json({ error: "You do not have permission to update orders." }, 403);
       const data = await body(request), allowed = ["confirmed", "processing", "ready_for_collection", "out_for_delivery", "completed", "cancelled"];
       if (!allowed.includes(data.status)) return json({ error: "Invalid order status." }, 400);
-      const result = await env.DB.prepare("UPDATE orders SET status=?,updated_at=? WHERE id=? AND status<>?").bind(data.status, (/* @__PURE__ */ new Date()).toISOString(), match[1], data.status).run();
-      if (!result.meta.changes) return json({ error: "Order not found or unchanged." }, 404);
-      await audit(env, session.id, "order_status_updated", "order", match[1], { status: data.status });
+      const current = await env.DB.prepare("SELECT status FROM orders WHERE id=?").bind(match[1]).first();
+      if (!current) return json({ error: "Order not found." }, 404);
+      if (!canTransitionOrder(current.status, data.status)) return json({ error: "That order status change is not allowed." }, 409);
+      const result = await env.DB.prepare("UPDATE orders SET status=?,updated_at=? WHERE id=? AND status=?").bind(data.status, (/* @__PURE__ */ new Date()).toISOString(), match[1], current.status).run();
+      if (!result.meta.changes) return json({ error: "Order changed in another session. Refresh and try again." }, 409);
+      await audit(env, session.id, "order_status_updated", "order", match[1], { from: current.status, to: data.status });
       return json({ ok: true });
     }
   }
