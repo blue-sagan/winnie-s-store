@@ -1,3 +1,11 @@
+export function validateAdminInvitation(input) {
+  const email = String(input?.email ?? '').trim().toLowerCase();
+  const role = String(input?.role ?? 'owner');
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { ok: false, error: 'Enter a valid administrator email address.' };
+  if (!['owner', 'manager'].includes(role)) return { ok: false, error: 'Choose an allowed administrator role.' };
+  return { ok: true, value: { email, role } };
+}
+
 export function formatKES(minorUnits) {
   if (!Number.isSafeInteger(minorUnits) || minorUnits < 0) throw new RangeError('Amount must be a non-negative integer in minor units');
   return `KSh\u00a0${(minorUnits / 100).toLocaleString('en-KE', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;

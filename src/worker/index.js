@@ -1,5 +1,5 @@
 import { imageExtension } from '../lib/image-validation.js';
-import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings } from '../lib/domain.js';
+import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -26,6 +26,19 @@ async function api(request,env){
   const data=await body(request),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<14||password.length>128)return json({error:'Use a valid email and a password of at least 14 characters.'},400);
   const salt=token(24),id=uuid(),passwordHash=await derive(password,salt);const created=await env.DB.prepare("INSERT INTO admin_users(id,email,password_hash,password_salt,role) SELECT ?,?,?,?,'owner' WHERE NOT EXISTS (SELECT 1 FROM admin_users)").bind(id,email,passwordHash,salt).run();if(!created.meta.changes)return json({error:'Initial admin setup has already been completed.'},409);await audit(env,id,'initial_admin_created','admin_user',id,{email});return json({ok:true,message:'Owner account created. You can now sign in.'},201);
+ }
+ if(method==='POST'&&path==='/api/auth/accept-invite'){
+  const inviteToken=request.headers.get('x-invite-token')||'';if(inviteToken.length<32)return json({error:'This invitation link is invalid or expired.'},401);
+  const data=await body(request),password=String(data.password||''),invite=await env.DB.prepare('SELECT id,email,role FROM admin_invitations WHERE token_hash=? AND used_at IS NULL AND expires_at>?').bind(await hash(inviteToken),new Date().toISOString()).first();
+  if(!invite)return json({error:'This invitation link is invalid or expired.'},401);
+  if(password.length<14||password.length>128)return json({error:'Use a unique password of at least 14 characters.'},400);
+  const salt=token(24),id=uuid(),passwordHash=await derive(password,salt),now=new Date().toISOString();
+  const results=await env.DB.batch([
+   env.DB.prepare('INSERT INTO admin_users(id,email,password_hash,password_salt,role) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM admin_invitations WHERE id=? AND token_hash=? AND used_at IS NULL AND expires_at>?) AND NOT EXISTS (SELECT 1 FROM admin_users WHERE email=?)').bind(id,invite.email,passwordHash,salt,invite.role,invite.id,await hash(inviteToken),now,invite.email),
+   env.DB.prepare('UPDATE admin_invitations SET used_at=? WHERE id=? AND token_hash=? AND used_at IS NULL AND expires_at>? AND EXISTS (SELECT 1 FROM admin_users WHERE id=? AND email=?)').bind(now,invite.id,await hash(inviteToken),now,id,invite.email)
+  ]);
+  if(!results[0]?.meta?.changes)return json({error:'This invitation has already been used, expired or the account exists.'},409);
+  await audit(env,id,'admin_invitation_accepted','admin_user',id,{email:invite.email,role:invite.role});return json({ok:true,message:'Administrator account created. You can now sign in.'},201);
  }
  if(method==='POST'&&path==='/api/auth/login'){
   const data=await body(request),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');
@@ -70,6 +83,30 @@ async function api(request,env){
   if(!session)return json({error:'Please sign in to continue.'},401);
   if(method!=='GET'&&!await csrf(request,session))return json({error:'Your security token has expired. Refresh and try again.'},403);
   if(method==='GET'&&path==='/api/auth/me')return json({user:{id:session.id,email:session.email,role:session.role}});
+  if(method==='GET'&&path==='/api/admin/users'){
+   if(session.role!=='owner')return json({error:'Only an owner can manage administrator accounts.'},403);
+   const users=await env.DB.prepare('SELECT id,email,role,is_active,created_at,last_login_at FROM admin_users ORDER BY created_at').all();
+   return json({users:users.results||[]});
+  }
+  if(method==='POST'&&path==='/api/admin/invitations'){
+   if(session.role!=='owner')return json({error:'Only an owner can invite administrators.'},403);
+   const data=await body(request),validated=validateAdminInvitation(data);if(!validated.ok)return json({error:validated.error},400);
+   const existing=await env.DB.prepare('SELECT id FROM admin_users WHERE email=?').bind(validated.value.email).first();
+   if(existing)return json({error:'An administrator with this email already exists.'},409);
+   const pending=await env.DB.prepare('SELECT id FROM admin_invitations WHERE email=? AND used_at IS NULL AND expires_at>?').bind(validated.value.email,new Date().toISOString()).first();
+   if(pending)return json({error:'A valid invitation already exists for this email.'},409);
+   const inviteToken=token(),id=uuid(),expires=new Date(Date.now()+72*60*60*1000).toISOString();
+   await env.DB.prepare('INSERT INTO admin_invitations(id,email,role,token_hash,expires_at,created_by) VALUES(?,?,?,?,?,?)').bind(id,validated.value.email,validated.value.role,await hash(inviteToken),expires,session.id).run();
+   await audit(env,session.id,'admin_invitation_created','admin_invitation',id,{email:validated.value.email,role:validated.value.role});
+   return json({ok:true,email:validated.value.email,role:validated.value.role,expires_at:expires,invite_url:url.origin+'/admin/accept-invite#invite='+inviteToken},201);
+  }
+  if(method==='POST'&&path.startsWith('/api/admin/users/')&&path.endsWith('/disable')){
+   if(session.role!=='owner')return json({error:'Only an owner can manage administrator accounts.'},403);
+   const targetId=path.split('/')[4];if(!/^[0-9a-f-]{36}$/i.test(targetId)||targetId===session.id)return json({error:'You cannot disable this account.'},400);
+   const target=await env.DB.prepare('SELECT role FROM admin_users WHERE id=?').bind(targetId).first();if(!target)return json({error:'Administrator not found.'},404);
+   await env.DB.batch([env.DB.prepare('UPDATE admin_users SET is_active=0 WHERE id=?').bind(targetId),env.DB.prepare('DELETE FROM admin_sessions WHERE admin_user_id=?').bind(targetId)]);
+   await audit(env,session.id,'admin_user_disabled','admin_user',targetId);return json({ok:true});
+  }
   if(method==='GET'&&path==='/api/admin/settings'){
    const row=await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();return json({settings:row?JSON.parse(row.value_json):{delivery_enabled:false,collection_enabled:true,delivery_fee_kes:'',free_delivery_threshold_kes:'',delivery_areas:'',delivery_note:'',collection_instructions:'',business_hours:'',returns_policy:'',privacy_policy:'',terms:''}});
   }
