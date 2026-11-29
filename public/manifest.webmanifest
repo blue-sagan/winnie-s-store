@@ -1,0 +1,10 @@
+{
+  "name": "Winnie's Store",
+  "short_name": "Winnie's Store",
+  "description": "Quality Mwea Pishori rice, from Mwea with love.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f5ef",
+  "theme_color": "#244d3d",
+  "icons": [{"src":"/favicon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}]
+}
