@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronDown, Heart, Instagram, Menu, Minus, Plus, ShieldCheck, ShoppingBag, Sparkles, Truck, X } from 'lucide-react';
-import { formatKES, nextOrderStatuses } from './lib/domain.js';
+import { formatKES, nextOrderStatuses, orderFulfillmentSummary } from './lib/domain.js';
 import './styles.css';
 
 const WA = '254724631605';
@@ -126,7 +126,7 @@ function AdminOrders({ orders }) {
       setRows(current => current.map(row => row.id === id ? { ...row, status } : row));
     } catch (err) { setError(err.message); }
   };
-  return <><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>REFERENCE</th><th>CUSTOMER</th><th>DATE</th><th>STATUS / UPDATE</th><th>TOTAL</th></tr></thead><tbody>{rows.map(o => <tr key={o.id}><td>{o.order_number}</td><td>{o.customer_name}</td><td>{new Date(o.created_at).toLocaleDateString('en-KE')}</td><td><select className="order-status-select" value={o.status} onChange={e => changeStatus(o.id, e.target.value)} disabled={!nextOrderStatuses(o.status).length}><option value={o.status}>{o.status.replaceAll('_', ' ')}</option>{nextOrderStatuses(o.status).map(status => <option value={status} key={status}>{status.replaceAll('_', ' ')}</option>)}</select></td><td>{formatKES(o.total_minor)}</td></tr>)}</tbody></table></div>{error && <p className="admin-status">{error}</p>}</>;
+  return <><div className="admin-table-wrap"><table className="admin-table"><thead><tr><th>REFERENCE</th><th>CUSTOMER</th><th>FULFILMENT</th><th>DATE</th><th>STATUS / UPDATE</th><th>TOTAL</th></tr></thead><tbody>{rows.map(o => <tr key={o.id}><td>{o.order_number}</td><td><strong>{o.customer_name}</strong><br/><a href={"tel:" + o.customer_phone}>{o.customer_phone}</a>{o.customer_email && <><br/><a href={"mailto:" + o.customer_email}>{o.customer_email}</a></>}</td><td>{(() => { const fulfillment = orderFulfillmentSummary(o); return <><strong>{fulfillment.method}</strong><br/><span>{fulfillment.address}</span>{o.customer_notes && <><br/><small>Note: {o.customer_notes}</small></>}</>; })()}</td><td>{new Date(o.created_at).toLocaleDateString('en-KE')}</td><td><select className="order-status-select" value={o.status} onChange={e => changeStatus(o.id, e.target.value)} disabled={!nextOrderStatuses(o.status).length}><option value={o.status}>{o.status.replaceAll('_', ' ')}</option>{nextOrderStatuses(o.status).map(status => <option value={status} key={status}>{status.replaceAll('_', ' ')}</option>)}</select></td><td>{formatKES(o.total_minor)}</td></tr>)}</tbody></table></div>{error && <p className="admin-status">{error}</p>}</>;
 }
 
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));

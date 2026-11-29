@@ -33,3 +33,10 @@ const ORDER_TRANSITIONS = Object.freeze({
 });
 export function canTransitionOrder(current, next) { return Boolean(ORDER_TRANSITIONS[current]?.includes(next)); }
 export function nextOrderStatuses(current) { return ORDER_TRANSITIONS[current] || []; }
+
+export function orderFulfillmentSummary(order) {
+  if (order?.fulfillment_method === 'delivery') {
+    return { method: 'Delivery', address: String(order.delivery_address || 'Address not provided') };
+  }
+  return { method: 'Collection', address: 'Collection to be arranged with Winnie' };
+}
