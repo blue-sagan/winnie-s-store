@@ -32,7 +32,7 @@ npm run dev
 The Cloudflare project uses `cloudflare.config.ts`; do not add a Wrangler configuration file. Run `cf dev` for the Worker + Vite development environment.
 
 ## Database
-The initial D1 schema is in `migrations/0001_initial.sql`. The initial schema has been applied to the provisioned MELYQRA D1 database and verified. For a fresh environment, apply the tracked migration with:
+The initial D1 schema is in `migrations/0001_initial.sql`. The two tracked migrations have been applied to the provisioned MELYQRA D1 database and verified. For a fresh environment, apply the migrations in order with:
 
 ```bash
 cf d1 migrations apply <DATABASE_ID>
@@ -66,4 +66,4 @@ curl -X POST "https://YOUR-STORE-DOMAIN/api/auth/setup" \\
 - Never put Cloudflare, Daraja, or setup secrets in browser code or Git.
 
 ## Current scope
-The storefront, cart, order-request API, admin sign-in, product entry, R2 product-image upload/delivery, order overview, D1 schema, and stock-reservation safeguards are implemented. Local API tests confirmed catalogue reads, database-priced order creation, stock reservation, rejection of an over-stock order, and stock restoration when an order is cancelled. The production Worker is not deployed and no owner account, real product catalogue, Daraja credentials, delivery configuration, customer accounts/loyalty, or review moderation has been configured.
+The storefront, cart, order-request API, admin sign-in, product entry, R2 product-image upload/delivery, order overview, D1 schema, and stock-reservation safeguards are implemented. Local API tests confirmed catalogue reads, database-priced order creation, stock reservation, rejection of an over-stock order, stock restoration on cancellation, and the public-order rate limit. Admin order transitions are restricted to valid forward steps. The production Worker is not deployed and no owner account, real product catalogue, Daraja credentials, delivery configuration, customer accounts/loyalty, or review moderation has been configured.
