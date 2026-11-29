@@ -21,3 +21,15 @@ export function calculateLineTotal(unitPriceMinor, quantity) {
 export function canPurchase(variant, quantity) {
   return Boolean(variant && variant.published && variant.active && Number.isSafeInteger(quantity) && quantity > 0 && quantity <= 99 && Number.isInteger(variant.stock) && variant.stock >= quantity);
 }
+
+const ORDER_TRANSITIONS = Object.freeze({
+  pending_confirmation: ['confirmed', 'cancelled'],
+  confirmed: ['processing', 'cancelled'],
+  processing: ['ready_for_collection', 'out_for_delivery', 'cancelled'],
+  ready_for_collection: ['completed', 'cancelled'],
+  out_for_delivery: ['completed', 'cancelled'],
+  completed: [],
+  cancelled: []
+});
+export function canTransitionOrder(current, next) { return Boolean(ORDER_TRANSITIONS[current]?.includes(next)); }
+export function nextOrderStatuses(current) { return ORDER_TRANSITIONS[current] || []; }
