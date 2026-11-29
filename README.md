@@ -2,14 +2,7 @@
 
 Premium Kenyan Mwea Pishori rice e-commerce for **Winnie wa Mwea Pishori**.
 
-**Brand line:** From Mwea With Love – Quality Rice, Honest Prices, Family Always.
-
-## Infrastructure
-- Cloudflare account: MELYQRA
-- Cloudflare D1 database: `winnie-store`
-- Cloudflare R2 bucket: `winnie-store-assets`
-- Primary region: APAC
-- Application architecture: Cloudflare Workers + D1 + R2 (KV/Queues only where justified)
+**From Mwea With Love – Quality Rice, Honest Prices, Family Always.**
 
 ## Business details
 - Location: Mwea, Kirinyaga County, Kenya
@@ -17,11 +10,60 @@ Premium Kenyan Mwea Pishori rice e-commerce for **Winnie wa Mwea Pishori**.
 - Email: kathuriwinfred1984@gmail.com
 - Instagram: https://www.instagram.com/winnybaibe_?hvrq=a29tMnU4bmd2NGdk
 - Facebook: https://www.facebook.com/share/1MkHbvqkex/
+- Currency: KES (prices are stored as integer minor units)
 
-## Important implementation rules
-- Use KSh (KES); store monetary values as integer minor units.
-- Do not invent product prices, available pack sizes, stock, delivery charges, testimonials, certifications, or business history.
-- Admin-managed product catalogue and inventory.
-- Verify payment callbacks server-side before marking an order paid.
-- Never expose payment secrets in browser code.
-- Build and test before production deployment.
+## Architecture
+- React + Vite customer storefront and admin workspace
+- Cloudflare Workers API and static asset delivery
+- Cloudflare D1 database: `winnie-store`
+- Cloudflare R2 media bucket: `winnie-store-assets`
+- Custom admin authentication: PBKDF2 password derivation, hashed random sessions, secure HttpOnly cookies, CSRF protection, login throttling and audit records
+- PWA app shell with offline fallback; checkout/API requests remain online-only
+
+## Local development
+Requires Node.js 22.18+.
+
+```bash
+npm install
+npm test
+npm run dev
+```
+
+The Cloudflare project uses `cloudflare.config.ts`; do not add a Wrangler configuration file. Run `cf dev` for the Worker + Vite development environment.
+
+## Database
+The initial D1 schema is in `migrations/0001_initial.sql`. Apply it to the existing database:
+
+```bash
+cf d1 migrations apply e51af4c7-be9a-4ba2-a0e6-9c8c278615ba
+```
+
+## First owner account
+Admin access is invitation-only; there is no public admin registration.
+
+1. Configure the one-time Worker secret `ADMIN_SETUP_TOKEN` with a long random value. Never commit it.
+2. Send a one-time POST request to `/api/auth/setup` with JSON `{"email":"owner@example.com","password":"a-long-unique-password"}` and header `X-Setup-Token: <the secret>`.
+3. The endpoint only works while the admin table is empty. After the owner account is created, the setup endpoint permanently closes.
+4. Sign in at `/admin`.
+
+Example (run in a trusted terminal; replace the values and site origin):
+
+```bash
+curl -X POST "https://YOUR-STORE-DOMAIN/api/auth/setup" \\
+  -H "Content-Type: application/json" \\
+  -H "X-Setup-Token: YOUR_ONE_TIME_SETUP_SECRET" \\
+  --data '{"email":"owner@example.com","password":"YOUR_LONG_UNIQUE_PASSWORD"}'
+```
+
+## Store operations and safeguards
+- Product prices, pack labels and stock are entered by the owner in the admin area; no prices or stock are pre-filled.
+- Order totals are calculated from current database prices, never from browser-supplied amounts.
+- Order items retain immutable product/pack/price snapshots.
+- Stock is reserved transactionally when an order request is accepted; cancelling an order restores stock through a database trigger.
+- Customer checkout creates an order request only. No payment is collected or marked paid.
+- Daraja STK Push must remain disabled until Safaricom credentials, callback URL, and server-to-server transaction verification are configured and tested.
+- Delivery fees, service areas, terms, policies, and product images must be configured from verified business information.
+- Never put Cloudflare, Daraja, or setup secrets in browser code or Git.
+
+## Current scope
+The storefront, cart, order-request API, admin sign-in, initial product entry, order overview, schema and security foundations are being built. Image management, delivery configuration, customer accounts/loyalty, review moderation, and Daraja payments remain follow-on implementation work and must be verified before production use.
