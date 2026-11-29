@@ -36,12 +36,9 @@ async function api(request,env){
   const sessionToken=token(),csrfToken=token(24),expires=new Date(Date.now()+8*60*60*1000).toISOString();
   await env.DB.prepare('INSERT INTO admin_sessions(id,admin_user_id,token_hash,csrf_hash,expires_at) VALUES(?,?,?,?,?)').bind(uuid(),user.id,await hash(sessionToken),await hash(csrfToken),expires).run();
   await env.DB.prepare('UPDATE admin_users SET last_login_at=? WHERE id=?').bind(new Date().toISOString(),user.id).run();
-  return json({ok:true,user:{email:user.email,role:user.role}},200,{'set-cookie':[
-   'winnie_session='+sessionToken+'; HttpOnly; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString(),
-   'winnie_csrf='+csrfToken+'; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString()
-  ].join(', ')});
+  const response=json({ok:true,user:{email:user.email,role:user.role}},200,{'set-cookie':'winnie_session='+sessionToken+'; HttpOnly; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString()});response.headers.append('set-cookie','winnie_csrf='+csrfToken+'; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString());return response;
  }
- if(method==='POST'&&path==='/api/auth/logout'){const session=await adminSession(request,env);if(session)await env.DB.prepare('DELETE FROM admin_sessions WHERE id=?').bind(session.session_id).run();return json({ok:true},200,{'set-cookie':'winnie_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0, winnie_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0'});}
+ if(method==='POST'&&path==='/api/auth/logout'){const session=await adminSession(request,env);if(session)await env.DB.prepare('DELETE FROM admin_sessions WHERE id=?').bind(session.session_id).run();const response=json({ok:true},200,{'set-cookie':'winnie_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});response.headers.append('set-cookie','winnie_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0');return response;}
  if(method==='POST'&&path==='/api/orders'){
   const data=await body(request),customer=data.customer||{},name=String(customer.name||'').trim(),mobile=phone(customer.phone),email=String(customer.email||'').trim().toLowerCase(),fulfillment=customer.delivery==='delivery'?'delivery':'collection',address=String(customer.address||'').trim(),notes=String(customer.notes||'').trim();
   if(name.length<2||name.length>100||!mobile||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(fulfillment==='delivery'&&address.length<4))return json({error:'Please check your name, Kenyan phone number and delivery details.'},400);
