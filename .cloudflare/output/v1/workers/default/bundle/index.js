@@ -94,6 +94,11 @@ async function audit(env, actor, action, type, id, details = {}) {
 async function api(request, env) {
   const url = new URL(request.url), path = url.pathname, method = request.method;
   if (method === "GET" && path === "/api/health") return json({ ok: true, service: "winnies-store-api" });
+  if (method === "GET" && path === "/api/storefront/settings") {
+    const row = await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();
+    const s = row ? JSON.parse(row.value_json) : { delivery_enabled: false, collection_enabled: true };
+    return json({ settings: { delivery_enabled: Boolean(s.delivery_enabled), collection_enabled: s.collection_enabled !== false, delivery_areas: s.delivery_areas || "", delivery_note: s.delivery_note || "", collection_instructions: s.collection_instructions || "", business_hours: s.business_hours || "", returns_policy: s.returns_policy || "", privacy_policy: s.privacy_policy || "", terms: s.terms || "" } }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
+  }
   if (method === "GET" && path === "/api/products") {
     const rows = await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor").all();
     return json({ products: rows.results || [] }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
