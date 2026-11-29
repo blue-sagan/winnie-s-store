@@ -1,0 +1,32 @@
+name: Daily Winnie's Store D1 backup
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 3 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Export production D1 database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_BACKUP_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: eb434b85f9078cd715f8970dbb66d97e
+          CLOUDFLARE_D1_DATABASE_ID: e51af4c7-be9a-4ba2-a0e6-9c8c278615ba
+        run: node scripts/backup-d1.mjs
+      - name: Store encrypted-in-transit backup artifact for 30 days
+        uses: actions/upload-artifact@v4
+        with:
+          name: winnie-store-d1-backup-${{ github.run_id }}
+          path: backup/*.sql
+          retention-days: 30
+          if-no-files-found: error
