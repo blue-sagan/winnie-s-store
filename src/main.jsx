@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronDown, Heart, Instagram, Menu, Minus, Plus, ShieldCheck, ShoppingBag, Sparkles, Truck, X } from 'lucide-react';
-import { formatKES, nextOrderStatuses, orderFulfillmentSummary, calculateDeliveryCharge } from './lib/domain.js';
+import { formatKES, nextOrderStatuses, orderFulfillmentSummary, calculateDeliveryCharge, isVariantActive } from './lib/domain.js';
 import './styles.css';
 
 const WA = '254724631605';
@@ -157,7 +157,7 @@ function AdminVariantEditor({ product, onSaved }) {
   const [pack,setPack]=useState(product.pack_label);
   const [price,setPrice]=useState(String(product.price_minor/100));
   const [stock,setStock]=useState(String(product.stock));
-  const [active,setActive]=useState(true);
+  const [active,setActive]=useState(isVariantActive(product));
   const [photo,setPhoto]=useState(null);
   const [error,setError]=useState('');
   const save=async e=>{e.preventDefault();setBusy(true);setError('');try{let image_key;if(photo){const form=new FormData();form.append('image',photo);const upload=await fetch('/api/admin/uploads',{method:'POST',headers:csrfHeaders(),body:form});const uploaded=await upload.json();if(!upload.ok)throw new Error(uploaded.error||'Photo upload failed');image_key=uploaded.image_key;}const r=await fetch('/api/admin/variants/'+product.variant_id,{method:'PUT',headers:{'Content-Type':'application/json',...csrfHeaders()},body:JSON.stringify({name,description,pack_label:pack,price_minor:Math.round(Number(price)*100),stock:Number(stock),is_active:active,image_key})});const d=await r.json();if(!r.ok)throw new Error(d.error||'Could not update product pack.');setEditing(false);await onSaved();}catch(err){setError(err.message);}finally{setBusy(false);}};

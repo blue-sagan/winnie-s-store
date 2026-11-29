@@ -79,7 +79,7 @@ async function api(request,env){
   }
   if(method==='GET'&&path==='/api/admin/overview'){
    const [products,orders]=await Promise.all([
-    env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
+    env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock,v.is_active FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
     env.DB.prepare('SELECT o.id,o.order_number,o.status,o.total_minor,o.created_at,o.fulfillment_method,o.delivery_address,o.customer_notes,c.full_name AS customer_name,c.phone AS customer_phone,c.email AS customer_email FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 100').all()
    ]);return json({user:{id:session.id,email:session.email,role:session.role},products:products.results||[],orders:orders.results||[]});
   }

@@ -18,6 +18,8 @@ export function calculateLineTotal(unitPriceMinor, quantity) {
   return total;
 }
 
+export function isVariantActive(variant) { return variant?.is_active === 1 || variant?.is_active === true; }
+
 export function canPurchase(variant, quantity) {
   return Boolean(variant && variant.published && variant.active && Number.isSafeInteger(quantity) && quantity > 0 && quantity <= 99 && Number.isInteger(variant.stock) && variant.stock >= quantity);
 }
