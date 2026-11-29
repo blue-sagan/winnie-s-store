@@ -1,5 +1,5 @@
 import { imageExtension } from '../lib/image-validation.js';
-import { canTransitionOrder } from '../lib/domain.js';
+import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -17,6 +17,7 @@ async function audit(env,actor,action,type,id,details={}){await env.DB.prepare('
 async function api(request,env){
  const url=new URL(request.url),path=url.pathname,method=request.method;
  if(method==='GET'&&path==='/api/health')return json({ok:true,service:'winnies-store-api'});
+ if(method==='GET'&&path==='/api/storefront/settings'){const row=await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();const s=row?JSON.parse(row.value_json):{delivery_enabled:false,collection_enabled:true};return json({settings:{delivery_enabled:Boolean(s.delivery_enabled),collection_enabled:s.collection_enabled!==false,delivery_areas:s.delivery_areas||'',delivery_note:s.delivery_note||'',collection_instructions:s.collection_instructions||'',business_hours:s.business_hours||'',returns_policy:s.returns_policy||'',privacy_policy:s.privacy_policy||'',terms:s.terms||''}},200,{'cache-control':'public, max-age=60, s-maxage=60'});}
  if(method==='GET'&&path==='/api/products'){const rows=await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor").all();return json({products:rows.results||[]},200,{'cache-control':'public, max-age=60, s-maxage=60'});}
  if(method==='POST'&&path==='/api/auth/setup'){
   if(!env.ADMIN_SETUP_TOKEN)return json({error:'Initial admin setup is disabled. Configure the one-time setup secret.'},503);
@@ -52,19 +53,30 @@ async function api(request,env){
   const quantities=new Map();for(const item of data.items){const id=String(item.variant_id||''),qty=Number(item.quantity);if(!/^[0-9a-f-]{36}$/i.test(id)||!Number.isInteger(qty)||qty<1||qty>99)return json({error:'One of the items in your bag is invalid.'},400);quantities.set(id,(quantities.get(id)||0)+qty);}
   const lines=[];for(const [id,qty] of quantities){const item=await env.DB.prepare('SELECT v.id,v.pack_label,v.price_minor,v.stock,p.name FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=? AND v.is_active=1 AND p.is_published=1').bind(id).first();if(!item||item.stock<qty)return json({error:'A selected pack is no longer available in that quantity. Refresh your bag.'},409);lines.push({...item,qty,total:item.price_minor*qty});}
   const subtotal=lines.reduce((sum,item)=>sum+item.total,0);if(!Number.isSafeInteger(subtotal))return json({error:'Order total is invalid.'},400);
+  const settingsRow=await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();const settings=settingsRow?JSON.parse(settingsRow.value_json):{delivery_enabled:false,collection_enabled:true,delivery_fee_kes:'',free_delivery_threshold_kes:''};
+  if(fulfillment==='delivery'&&!settings.delivery_enabled)return json({error:'Delivery is not currently available. Please choose collection.'},400);
+  if(fulfillment==='collection'&&!settings.collection_enabled)return json({error:'Collection is not currently available. Please choose delivery.'},400);
+  const delivery=fulfillment==='delivery'?calculateDeliveryCharge(settings,subtotal):{allowed:true,feeMinor:0};if(!delivery.allowed)return json({error:'Delivery is not configured yet.'},400);const total=subtotal+delivery.feeMinor;if(!Number.isSafeInteger(total))return json({error:'Order total is invalid.'},400);
   const existing=await env.DB.prepare('SELECT id FROM customers WHERE phone=?').bind(mobile).first(),customerId=existing?.id||uuid(),orderId=uuid();
   const orderNumber='WNS-'+new Date().toISOString().slice(2,10).replaceAll('-','')+'-'+token(4).toUpperCase();
   const statements=[existing?env.DB.prepare('UPDATE customers SET full_name=?,email=COALESCE(?,email) WHERE id=?').bind(name,email||null,customerId):env.DB.prepare('INSERT INTO customers(id,full_name,phone,email) VALUES(?,?,?,?)').bind(customerId,name,mobile,email||null)];
-  statements.push(env.DB.prepare('INSERT INTO orders(id,order_number,customer_id,fulfillment_method,delivery_address,customer_notes,subtotal_minor,total_minor) VALUES(?,?,?,?,?,?,?,?)').bind(orderId,orderNumber,customerId,fulfillment,address||null,notes||null,subtotal,subtotal));
+  statements.push(env.DB.prepare('INSERT INTO orders(id,order_number,customer_id,fulfillment_method,delivery_address,customer_notes,subtotal_minor,delivery_fee_minor,total_minor) VALUES(?,?,?,?,?,?,?,?,?)').bind(orderId,orderNumber,customerId,fulfillment,address||null,notes||null,subtotal,delivery.feeMinor,total));
   for(const line of lines)statements.push(env.DB.prepare('INSERT INTO order_items(id,order_id,variant_id,product_name_snapshot,pack_label_snapshot,unit_price_minor,quantity,line_total_minor) VALUES(?,?,?,?,?,?,?,?)').bind(uuid(),orderId,line.id,line.name,line.pack_label,line.price_minor,line.qty,line.total));
   try{await env.DB.batch(statements);}catch(error){if(String(error.message).includes('INSUFFICIENT_STOCK'))return json({error:'A pack has just sold out. Refresh your bag and try again.'},409);throw error;}
-  return json({ok:true,order_number:orderNumber,total_minor:subtotal,payment:'not_collected',message:'Order request received. Winnie will confirm availability and delivery with you.'},201);
+  return json({ok:true,order_number:orderNumber,subtotal_minor:subtotal,delivery_fee_minor:delivery.feeMinor,total_minor:total,payment:'not_collected',message:'Order request received. Winnie will confirm availability and delivery with you.'},201);
  }
  const session=await adminSession(request,env);
  if(path.startsWith('/api/admin/')||path==='/api/auth/me'){
   if(!session)return json({error:'Please sign in to continue.'},401);
   if(method!=='GET'&&!await csrf(request,session))return json({error:'Your security token has expired. Refresh and try again.'},403);
   if(method==='GET'&&path==='/api/auth/me')return json({user:{id:session.id,email:session.email,role:session.role}});
+  if(method==='GET'&&path==='/api/admin/settings'){
+   const row=await env.DB.prepare("SELECT value_json FROM store_settings WHERE key='fulfillment_policies'").first();return json({settings:row?JSON.parse(row.value_json):{delivery_enabled:false,collection_enabled:true,delivery_fee_kes:'',free_delivery_threshold_kes:'',delivery_areas:'',delivery_note:'',collection_instructions:'',business_hours:'',returns_policy:'',privacy_policy:'',terms:''}});
+  }
+  if(method==='PUT'&&path==='/api/admin/settings'){
+   if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to change store settings.'},403);
+   const result=validateStoreSettings(await body(request));if(!result.ok)return json({error:result.error},400);await env.DB.prepare("INSERT INTO store_settings(key,value_json,updated_at,updated_by) VALUES('fulfillment_policies',?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at,updated_by=excluded.updated_by").bind(JSON.stringify(result.value),new Date().toISOString(),session.id).run();await audit(env,session.id,'store_settings_updated','store_settings','fulfillment_policies',{delivery_enabled:result.value.delivery_enabled,collection_enabled:result.value.collection_enabled});return json({ok:true,settings:result.value});
+  }
   if(method==='GET'&&path==='/api/admin/overview'){
    const [products,orders]=await Promise.all([
     env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id ORDER BY p.created_at DESC").all(),
@@ -87,11 +99,25 @@ async function api(request,env){
    const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock),imageKey=data.image_key?String(data.image_key):null;
    if(name.length<2||name.length>100||!pack||pack.length>40||(imageKey&&!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(imageKey))||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a product name, pack label, valid price and stock quantity.'},400);
    if(imageKey&&!await env.MEDIA.head(imageKey))return json({error:'The uploaded image could not be found. Please upload it again.'},400);
-   const productId=uuid(),variantId=uuid();await env.DB.batch([
-    env.DB.prepare('INSERT INTO products(id,name,slug,description,image_key,is_published) VALUES(?,?,?,?,?,1)').bind(productId,name,slug(name)+'-'+productId.slice(0,6),description,imageKey),
-    env.DB.prepare('INSERT INTO product_variants(id,product_id,pack_label,price_minor,stock) VALUES(?,?,?,?,?)').bind(variantId,productId,pack,price,stock),
-    env.DB.prepare('INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)').bind(uuid(),variantId,stock,'initial_stock',session.id)
-   ]);await audit(env,session.id,'product_created','product',productId,{name,pack,price,stock});return json({ok:true,product_id:productId,variant_id:variantId},201);
+   const existingProduct=await env.DB.prepare('SELECT id,image_key FROM products WHERE name=? COLLATE NOCASE ORDER BY created_at LIMIT 1').bind(name).first();const productId=existingProduct?.id||uuid(),variantId=uuid();const statements=[];
+   if(!existingProduct)statements.push(env.DB.prepare('INSERT INTO products(id,name,slug,description,image_key,is_published) VALUES(?,?,?,?,?,1)').bind(productId,name,slug(name)+'-'+productId.slice(0,6),description,imageKey));
+   else if(imageKey&&!existingProduct.image_key)statements.push(env.DB.prepare("UPDATE products SET image_key=?,description=CASE WHEN description='' THEN ? ELSE description END,updated_at=? WHERE id=?").bind(imageKey,description,new Date().toISOString(),productId));
+   statements.push(env.DB.prepare('INSERT INTO product_variants(id,product_id,pack_label,price_minor,stock) VALUES(?,?,?,?,?)').bind(variantId,productId,pack,price,stock));
+   statements.push(env.DB.prepare('INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)').bind(uuid(),variantId,stock,'initial_stock',session.id));
+   await env.DB.batch(statements);await audit(env,session.id,'product_variant_created','product_variant',variantId,{productId,name,pack,price,stock});return json({ok:true,product_id:productId,variant_id:variantId},201);
+  }
+  const variantMatch=path.match(/^\/api\/admin\/variants\/([0-9a-f-]{36})$/i);
+  if(method==='PUT'&&variantMatch){
+   if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to edit products.'},403);
+   const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock),active=data.is_active!==false;
+   if(name.length<2||name.length>100||!pack||pack.length>40||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a valid name, pack size, price and stock.'},400);
+   const current=await env.DB.prepare('SELECT v.stock,p.id AS product_id FROM product_variants v JOIN products p ON p.id=v.product_id WHERE v.id=?').bind(variantMatch[1]).first();
+   if(!current)return json({error:'Product pack not found.'},404);
+   const delta=stock-current.stock;
+   const statements=[env.DB.prepare('UPDATE products SET name=?,description=?,updated_at=? WHERE id=?').bind(name,description,new Date().toISOString(),current.product_id),env.DB.prepare('UPDATE product_variants SET pack_label=?,price_minor=?,stock=?,is_active=? WHERE id=?').bind(pack,price,stock,active?1:0,variantMatch[1])];
+   if(delta)statements.push(env.DB.prepare('INSERT INTO inventory_movements(id,variant_id,quantity_delta,reason,created_by) VALUES(?,?,?,?,?)').bind(uuid(),variantMatch[1],delta,'admin_stock_adjustment',session.id));
+   try{await env.DB.batch(statements);}catch(error){if(String(error.message).includes('UNIQUE'))return json({error:'That pack size already exists for this product.'},409);throw error;}
+   await audit(env,session.id,'product_variant_updated','product_variant',variantMatch[1],{name,pack,price,stock,stockDelta:delta,active});return json({ok:true});
   }
   const match=path.match(/^\/api\/admin\/orders\/([0-9a-f-]{36})\/status$/i);
   if(method==='POST'&&match){if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to update orders.'},403);const data=await body(request),allowed=['confirmed','processing','ready_for_collection','out_for_delivery','completed','cancelled'];if(!allowed.includes(data.status))return json({error:'Invalid order status.'},400);const current=await env.DB.prepare('SELECT status FROM orders WHERE id=?').bind(match[1]).first();if(!current)return json({error:'Order not found.'},404);if(!canTransitionOrder(current.status,data.status))return json({error:'That order status change is not allowed.'},409);const result=await env.DB.prepare('UPDATE orders SET status=?,updated_at=? WHERE id=? AND status=?').bind(data.status,new Date().toISOString(),match[1],current.status).run();if(!result.meta.changes)return json({error:'Order changed in another session. Refresh and try again.'},409);await audit(env,session.id,'order_status_updated','order',match[1],{from:current.status,to:data.status});return json({ok:true});}
