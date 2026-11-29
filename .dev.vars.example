@@ -1,0 +1,4 @@
+# Copy to .dev.vars for local development. Never commit real values.
+ADMIN_SETUP_TOKEN=generate-a-long-random-one-time-token
+RESEND_API_KEY=your-resend-api-key
+EMAIL_FROM=Winnie's Store <support@your-verified-domain.example>
