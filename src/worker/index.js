@@ -1,4 +1,5 @@
 import { imageExtension } from '../lib/image-validation.js';
+import { serveStatic } from './static-assets.js';
 import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation, validateAdminPassword, validateAnalyticsEvent } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
@@ -215,10 +216,8 @@ export default {async fetch(request,env){
   const object=await env.MEDIA.get(key);if(!object)return new Response('Not found',{status:404});
   return new Response(object.body,{headers:{'Content-Type':object.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=31536000, immutable','X-Content-Type-Options':'nosniff'}});
  }
- const spaPaths=['/','/admin','/admin/setup','/admin/accept-invite','/admin/reset-password'];
- const assetRequest=spaPaths.includes(url.pathname)?new Request(new URL('/index.html',request.url),request):request;
- const response=await env.ASSETS.fetch(assetRequest),headers=new Headers(response.headers);
- headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','strict-origin-when-cross-origin');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+ const response=await serveStatic(request,env),headers=new Headers(response.headers);
+ headers.set('Referrer-Policy','strict-origin-when-cross-origin');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
  headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests");
  return new Response(response.body,{status:response.status,statusText:response.statusText,headers});
 }};
