@@ -8,7 +8,7 @@ export default defineConfig({
     compatibilityDate: "2026-11-29",
     assets: {
       notFoundHandling: "404-page",
-      runWorkerFirst: ["/api/*"],
+      runWorkerFirst: ["/api/*", "/media/*", "/admin", "/admin/*"],
     },
     observability: { enabled: true, logs: { enabled: true }, traces: { enabled: true } },
     env: {
