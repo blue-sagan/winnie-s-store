@@ -1,3 +1,4 @@
+import { imageExtension } from '../lib/image-validation.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -15,7 +16,7 @@ async function audit(env,actor,action,type,id,details={}){await env.DB.prepare('
 async function api(request,env){
  const url=new URL(request.url),path=url.pathname,method=request.method;
  if(method==='GET'&&path==='/api/health')return json({ok:true,service:'winnies-store-api'});
- if(method==='GET'&&path==='/api/products'){const rows=await env.DB.prepare('SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,p.image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor').all();return json({products:rows.results||[]},200,{'cache-control':'public, max-age=60, s-maxage=60'});}
+ if(method==='GET'&&path==='/api/products'){const rows=await env.DB.prepare('SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor').all();return json({products:rows.results||[]},200,{'cache-control':'public, max-age=60, s-maxage=60'});}
  if(method==='POST'&&path==='/api/auth/setup'){
   if(!env.ADMIN_SETUP_TOKEN)return json({error:'Initial admin setup is disabled. Configure the one-time setup secret.'},503);
   const total=await env.DB.prepare('SELECT COUNT(*) AS n FROM admin_users').first();if(total.n)return json({error:'Initial setup has already been completed.'},409);
@@ -38,7 +39,7 @@ async function api(request,env){
   await env.DB.prepare('UPDATE admin_users SET last_login_at=? WHERE id=?').bind(new Date().toISOString(),user.id).run();
   const response=json({ok:true,user:{email:user.email,role:user.role}},200,{'set-cookie':'winnie_session='+sessionToken+'; HttpOnly; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString()});response.headers.append('set-cookie','winnie_csrf='+csrfToken+'; Secure; SameSite=Strict; Path=/; Expires='+new Date(expires).toUTCString());return response;
  }
- if(method==='POST'&&path==='/api/auth/logout'){const session=await adminSession(request,env);if(session)await env.DB.prepare('DELETE FROM admin_sessions WHERE id=?').bind(session.session_id).run();const response=json({ok:true},200,{'set-cookie':'winnie_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});response.headers.append('set-cookie','winnie_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0');return response;}
+ if(method==='POST'&&path==='/api/auth/logout'){const session=await adminSession(request,env);if(session&&!await csrf(request,session))return json({error:'Invalid security token.'},403);if(session)await env.DB.prepare('DELETE FROM admin_sessions WHERE id=?').bind(session.session_id).run();const response=json({ok:true},200,{'set-cookie':'winnie_session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'});response.headers.append('set-cookie','winnie_csrf=; Secure; SameSite=Strict; Path=/; Max-Age=0');return response;}
  if(method==='POST'&&path==='/api/orders'){
   const data=await body(request),customer=data.customer||{},name=String(customer.name||'').trim(),mobile=phone(customer.phone),email=String(customer.email||'').trim().toLowerCase(),fulfillment=customer.delivery==='delivery'?'delivery':'collection',address=String(customer.address||'').trim(),notes=String(customer.notes||'').trim();
   if(name.length<2||name.length>100||!mobile||(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))||(fulfillment==='delivery'&&address.length<4))return json({error:'Please check your name, Kenyan phone number and delivery details.'},400);
@@ -65,10 +66,21 @@ async function api(request,env){
     env.DB.prepare('SELECT o.id,o.order_number,o.status,o.total_minor,o.created_at,c.full_name AS customer_name FROM orders o JOIN customers c ON c.id=o.customer_id ORDER BY o.created_at DESC LIMIT 100').all()
    ]);return json({user:{id:session.id,email:session.email,role:session.role},products:products.results||[],orders:orders.results||[]});
   }
+  if(method==='POST'&&path==='/api/admin/uploads'){
+   if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to upload images.'},403);
+   const form=await request.formData(),file=form.get('image');
+   if(!(file instanceof File)||file.size<1||file.size>5*1024*1024)return json({error:'Choose an image smaller than 5 MB.'},400);
+   const bytes=new Uint8Array(await file.arrayBuffer()),extension=imageExtension(file.type,bytes);
+   if(!extension)return json({error:'Use a valid JPEG, PNG, WebP or AVIF image.'},415);
+   const key='products/'+uuid()+'.'+extension;
+   await env.MEDIA.put(key,bytes,{httpMetadata:{contentType:file.type,cacheControl:'public, max-age=31536000, immutable'}});
+   await audit(env,session.id,'product_image_uploaded','media',key,{contentType:file.type,size:file.size});
+   return json({ok:true,image_key:key},201);
+  }
   if(method==='POST'&&path==='/api/admin/products'){
    if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to manage products.'},403);
-   const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock);
-   if(name.length<2||name.length>100||!pack||pack.length>40||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a product name, pack label, valid price and stock quantity.'},400);
+   const data=await body(request),name=String(data.name||'').trim(),description=String(data.description||'').trim(),pack=String(data.pack_label||'').trim(),price=Number(data.price_minor),stock=Number(data.stock),imageKey=data.image_key?String(data.image_key):null;
+   if(name.length<2||name.length>100||!pack||pack.length>40||(imageKey&&!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(imageKey))||!Number.isSafeInteger(price)||price<1||price>100000000||!Number.isSafeInteger(stock)||stock<0||stock>1000000)return json({error:'Enter a product name, pack label, valid price and stock quantity.'},400);
    const productId=uuid(),variantId=uuid();await env.DB.batch([
     env.DB.prepare('INSERT INTO products(id,name,slug,description,is_published) VALUES(?,?,?,?,1)').bind(productId,name,slug(name)+'-'+productId.slice(0,6),description),
     env.DB.prepare('INSERT INTO product_variants(id,product_id,pack_label,price_minor,stock) VALUES(?,?,?,?,?)').bind(variantId,productId,pack,price,stock),
@@ -83,6 +95,12 @@ async function api(request,env){
 export default {async fetch(request,env){
  const url=new URL(request.url);
  if(url.pathname.startsWith('/api/')){try{return await api(request,env);}catch(error){console.error(JSON.stringify({event:'api_error',path:url.pathname,message:error.message}));return json({error:'Something went wrong. Please try again.'},500);}}
+ if(url.pathname.startsWith('/media/')){
+  let key;try{key=decodeURIComponent(url.pathname.slice('/media/'.length));}catch{return new Response('Not found',{status:404});}
+  if(!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(key))return new Response('Not found',{status:404});
+  const object=await env.MEDIA.get(key);if(!object)return new Response('Not found',{status:404});
+  return new Response(object.body,{headers:{'Content-Type':object.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=31536000, immutable','X-Content-Type-Options':'nosniff'}});
+ }
  const response=await env.ASSETS.fetch(request),headers=new Headers(response.headers);
  headers.set('X-Content-Type-Options','nosniff');headers.set('Referrer-Policy','strict-origin-when-cross-origin');headers.set('Permissions-Policy','camera=(), microphone=(), geolocation=()');
  headers.set('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'; upgrade-insecure-requests");
