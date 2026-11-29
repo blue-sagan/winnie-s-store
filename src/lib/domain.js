@@ -1,3 +1,11 @@
+export function validateAnalyticsEvent(input) {
+  const allowed = ['page_view', 'add_to_cart', 'checkout_started', 'order_submitted'];
+  const event_type = String(input?.event_type ?? '');
+  const path = String(input?.path ?? '/');
+  if (!allowed.includes(event_type) || !path.startsWith('/') || path.length > 160 || path.includes('?') || path.includes('#')) return { ok: false, error: 'Invalid analytics event.' };
+  return { ok: true, value: { event_type, path } };
+}
+
 export function validateAdminPassword(password) {
   return typeof password === 'string' && password.length >= 14 && password.length <= 128;
 }
