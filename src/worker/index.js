@@ -1,4 +1,5 @@
 import { imageExtension } from '../lib/image-validation.js';
+import { canTransitionOrder } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -89,7 +90,7 @@ async function api(request,env){
    ]);await audit(env,session.id,'product_created','product',productId,{name,pack,price,stock});return json({ok:true,product_id:productId,variant_id:variantId},201);
   }
   const match=path.match(/^\/api\/admin\/orders\/([0-9a-f-]{36})\/status$/i);
-  if(method==='POST'&&match){if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to update orders.'},403);const data=await body(request),allowed=['confirmed','processing','ready_for_collection','out_for_delivery','completed','cancelled'];if(!allowed.includes(data.status))return json({error:'Invalid order status.'},400);const result=await env.DB.prepare('UPDATE orders SET status=?,updated_at=? WHERE id=? AND status<>?').bind(data.status,new Date().toISOString(),match[1],data.status).run();if(!result.meta.changes)return json({error:'Order not found or unchanged.'},404);await audit(env,session.id,'order_status_updated','order',match[1],{status:data.status});return json({ok:true});}
+  if(method==='POST'&&match){if(!['owner','manager'].includes(session.role))return json({error:'You do not have permission to update orders.'},403);const data=await body(request),allowed=['confirmed','processing','ready_for_collection','out_for_delivery','completed','cancelled'];if(!allowed.includes(data.status))return json({error:'Invalid order status.'},400);const current=await env.DB.prepare('SELECT status FROM orders WHERE id=?').bind(match[1]).first();if(!current)return json({error:'Order not found.'},404);if(!canTransitionOrder(current.status,data.status))return json({error:'That order status change is not allowed.'},409);const result=await env.DB.prepare('UPDATE orders SET status=?,updated_at=? WHERE id=? AND status=?').bind(data.status,new Date().toISOString(),match[1],current.status).run();if(!result.meta.changes)return json({error:'Order changed in another session. Refresh and try again.'},409);await audit(env,session.id,'order_status_updated','order',match[1],{from:current.status,to:data.status});return json({ok:true});}
  }
  return json({error:'Not found.'},404);
 }
