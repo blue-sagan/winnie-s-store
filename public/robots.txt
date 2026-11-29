@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 Disallow: /admin
-Sitemap: https://winnies-store.melyqrapay.workers.dev/sitemap.xml
+Sitemap: https://winniesstore.melyqratech.site/sitemap.xml

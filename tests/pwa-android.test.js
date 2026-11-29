@@ -38,5 +38,21 @@ test('Android wrapper is HTTPS-only and keeps a secure WebView boundary', async 
   assert.match(manifest, /usesCleartextTraffic="false"/);
   assert.match(activity, /safeBrowsingEnabled = true/);
   assert.match(activity, /MIXED_CONTENT_NEVER_ALLOW/);
-  assert.match(activity, /https:\/\/winnies-store\.melyqrapay\.workers\.dev/);
+  assert.match(activity, /https:\/\/winniesstore\.melyqratech\.site/);
+});
+test('store metadata, SEO sitemap and Android wrapper use the production custom domain', async () => {
+  const html = await read('../index.html');
+  const robots = await read('../public/robots.txt');
+  const sitemap = await read('../public/sitemap.xml');
+  const activity = await read('../android/app/src/main/java/ke/co/winniestore/app/MainActivity.kt');
+  const domain = 'https://winniesstore.melyqratech.site';
+  assert.match(html, new RegExp(domain.replaceAll('.', '\\.')));
+  assert.match(html, /rel="canonical" href="https:\/\/winniesstore\.melyqratech\.site\//);
+  assert.ok(!html.includes('winnies-store.melyqrapay.workers.dev'));
+  assert.ok(robots.includes(domain + '/sitemap.xml'));
+  assert.ok(sitemap.includes(domain + '/'));
+  assert.ok(!sitemap.includes('winnies-store.melyqrapay.workers.dev'));
+  assert.ok(activity.includes(domain + '/'));
+  assert.ok(activity.includes('winniesstore.melyqratech.site'));
+  assert.ok(!activity.includes('winnies-store.melyqrapay.workers.dev'));
 });

@@ -25,8 +25,8 @@ import android.widget.Toast
 
 class MainActivity : Activity() {
     companion object {
-        private const val STORE_URL = "https://winnies-store.melyqrapay.workers.dev/"
-        private const val STORE_HOST = "winnies-store.melyqrapay.workers.dev"
+        private const val STORE_URL = "https://winniesstore.melyqratech.site/"
+        private const val STORE_HOST = "winniesstore.melyqratech.site"
         private const val FILE_CHOOSER_REQUEST = 4201
     }
 

@@ -14,11 +14,13 @@ Premium Kenyan Mwea Pishori rice e-commerce for **Winnie wa Mwea Pishori**.
 
 ## Architecture
 - React + Vite customer storefront and admin workspace
-- Cloudflare Workers API and static asset delivery
+- Production storefront: https://winniesstore.melyqratech.site
+- Cloudflare Workers API; public site files are stored in the existing R2 bucket under `site/`, while product photos use the separate `products/` prefix
 - Cloudflare D1 database: `winnie-store`
 - Cloudflare R2 media bucket: `winnie-store-assets`
 - Custom admin authentication: PBKDF2 password derivation, hashed random sessions, secure HttpOnly cookies, CSRF protection, login throttling, one-time administrator invitations, password-reset tokens and audit records
-- PWA app shell with offline fallback; checkout/API requests remain online-only
+- Installable PWA app shell with offline fallback; checkout/API requests remain online-only
+- Android WebView app package in `android/`, using the same production URL and backend
 
 ## Local development
 Requires Node.js 22.18+.
@@ -32,7 +34,7 @@ npm run dev
 The Cloudflare project uses `cloudflare.config.ts`; do not add a Wrangler configuration file. Run `cf dev` for the Worker + Vite development environment.
 
 ## Database
-The initial D1 schema is in `migrations/0001_initial.sql`; follow-up schema changes are in `migrations/0002_public_order_rate_limits.sql` and `migrations/0003_admin_security.sql`. Apply all migrations in order with:
+The initial D1 schema is in `migrations/0001_initial.sql`; follow-up schema changes are in `migrations/0002_public_order_rate_limits.sql`, `migrations/0003_admin_security.sql` and `migrations/0004_privacy_analytics.sql`. Apply all migrations in order with:
 
 ```bash
 cf d1 migrations apply <DATABASE_ID>
@@ -55,14 +57,14 @@ Password reset is implemented with single-use, 30-minute tokens. It sends throug
 - `RESEND_API_KEY`: Resend API key, stored only as a Worker secret.
 - `EMAIL_FROM`: sender identity on a domain verified in Resend, e.g. `Winnie's Store <support@your-verified-domain>`.
 
-The GitHub Actions deployment workflow expects repository secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit + D1 Edit, scoped to MELYQRA), `ADMIN_SETUP_TOKEN`, `RESEND_API_KEY`, and `EMAIL_FROM`. The daily backup workflow uses a separate `CLOUDFLARE_BACKUP_TOKEN` with D1 Edit permission. Never paste secrets into chat, source files, or commit history. Copy `.dev.vars.example` to `.dev.vars` for local development and replace the placeholders only with local test values.
+The current production deployment has `ADMIN_SETUP_TOKEN` configured directly in Cloudflare. The GitHub Actions deployment workflow expects repository secrets `CLOUDFLARE_API_TOKEN` (Workers Scripts Edit + D1 Edit, scoped to MELYQRA), `ADMIN_SETUP_TOKEN`, `RESEND_API_KEY`, and `EMAIL_FROM`. The daily backup workflow uses a separate `CLOUDFLARE_BACKUP_TOKEN` with D1 Edit permission. Never paste secrets into chat, source files, or commit history. Copy `.dev.vars.example` to `.dev.vars` for local development and replace the placeholders only with local test values.
 
 ## Privacy, terms and discovery
 - Public pages: `/privacy.html` and `/terms.html`; the policy reflects the current guest-checkout/no-online-payment state and the current data collected.
 - Customer accounts are not currently offered. Customers can request access/correction/deletion of associated customer/order data using the published support email/phone; requests must be identity-verified and may be subject to legal retention requirements.
 - `/404.html` is the custom not-found page. The Worker explicitly routes known SPA deep links while unknown paths use the 404 page.
-- `/robots.txt` and `/sitemap.xml` are published. Verify the live domain in Google Search Console and submit the sitemap after production deployment.
-- Browser favicon and Open Graph/social preview metadata are configured. The current Open Graph artwork is SVG; replace with a PNG/JPEG preview if a target social platform does not render SVG previews.
+- `/robots.txt` and `/sitemap.xml` are published. Verify `winniesstore.melyqratech.site` in Google Search Console and submit `/sitemap.xml`.
+- Browser favicon and Open Graph/social preview metadata are configured. The Open Graph and canonical URLs use the production custom domain. The current Open Graph artwork is SVG; replace with a PNG/JPEG preview if a target social platform does not render SVG previews.
 - First-party aggregate analytics record page views, add-to-cart, checkout-start and order-submitted events with a 90-day retention window; Admin → Analytics shows the last 30 days. Browser runtime exceptions are sent to Cloudflare Worker observability logs with basic secret/URL redaction. Product image uploads are resized to a maximum 1,800 px and converted to WebP in browsers that support it; unsupported browsers fall back to the original upload.
 
 ## Production controls still requiring owner configuration
@@ -84,12 +86,12 @@ The GitHub Actions deployment workflow expects repository secrets `CLOUDFLARE_AP
 - Never put Cloudflare, Daraja, or setup secrets in browser code or Git.
 
 ## Current scope
-The storefront, cart, order-request API, admin sign-in, product entry, R2 product-image upload/delivery, order overview, administrator invitation and password-reset endpoints, public privacy/terms pages, custom 404, sitemap/robots, D1 schema and stock-reservation safeguards are implemented. Local API tests confirmed catalogue reads, database-priced order creation, stock reservation, rejection of an over-stock order, stock restoration on cancellation, and the public-order rate limit. Admin order transitions are restricted to valid forward steps. The production Worker is not deployed and no owner account, real product catalogue, Daraja credentials, delivery configuration, customer accounts/loyalty, or review moderation has been configured.
+The storefront, cart, order-request API, admin sign-in, product entry, R2 product-image upload/delivery, order overview, administrator invitation and password-reset endpoints, public privacy/terms pages, custom 404, sitemap/robots, D1 schema and stock-reservation safeguards are implemented. Local API tests confirmed catalogue reads, database-priced order creation, stock reservation, rejection of an over-stock order, stock restoration on cancellation, and the public-order rate limit. Admin order transitions are restricted to valid forward steps. The production Worker is deployed at `https://winniesstore.melyqratech.site`; D1 migrations 0001–0004 are applied, the R2-backed public site is live, and the custom domain is attached. The first owner account, real product catalogue, delivery configuration, verified email sender and Daraja credentials are not yet configured. Customer accounts/loyalty and review moderation are outside the current scope.
 
 ## Install Winnie’s Store as an app
 
 ### Installable web app (PWA)
-The storefront is configured as an installable PWA with a standalone display mode, Android-sized PNG icons and an offline app-shell fallback. After the Cloudflare Worker is deployed over HTTPS:
+The storefront is configured as an installable PWA with a standalone display mode, Android-sized PNG icons and an offline app-shell fallback. The production storefront is live at https://winniesstore.melyqratech.site:
 - **Android / Chrome:** open the store URL, open the browser menu and choose **Install app** or **Add to Home screen**.
 - **iPhone / iPad:** open the store in Safari, tap **Share**, then **Add to Home Screen**.
 
@@ -104,4 +106,4 @@ A GitHub Actions workflow named **Build Winnie's Store Android APK** builds a di
 3. When the build finishes, download the `winnies-store-android-1.0.0` artifact and extract `app-debug.apk`.
 4. Transfer the APK to the Android device and install it. Android may ask you to allow installs from the file manager/browser used to open it.
 
-The Android application ID is `ke.co.winniestore.app`. The workflow artifact is a debug-signed testing APK, not a Play Store release; a separately protected release-signing key and Play listing are required before public store distribution. The Android wrapper points to `https://winnies-store.melyqrapay.workers.dev/`; it will show the connection error until the production Worker is deployed and reachable. The APK does not create a second database or bypass the existing server-side order and admin checks.
+The Android application ID is `ke.co.winniestore.app`. The workflow artifact is a debug-signed testing APK, not a Play Store release; a separately protected release-signing key and Play listing are required before public store distribution. The Android wrapper points to `https://winniesstore.melyqratech.site/` and uses the production Worker. The APK does not create a second database or bypass the existing server-side order and admin checks.
