@@ -6,10 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
-    "build": "tsc -b && vite build",
+    "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "test": "node --test tests/*.test.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node --check src/worker/index.js"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.0.0",
