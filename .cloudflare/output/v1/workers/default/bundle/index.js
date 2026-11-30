@@ -188,7 +188,7 @@ async function api(request, env) {
     return json({ settings: { delivery_enabled: Boolean(s.delivery_enabled), collection_enabled: s.collection_enabled !== false, delivery_fee_kes: s.delivery_fee_kes ?? "", free_delivery_threshold_kes: s.free_delivery_threshold_kes ?? "", delivery_areas: s.delivery_areas || "", delivery_note: s.delivery_note || "", collection_instructions: s.collection_instructions || "", business_hours: s.business_hours || "", returns_policy: s.returns_policy || "", privacy_policy: s.privacy_policy || "", terms: s.terms || "" } }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
   }
   if (method === "GET" && path === "/api/products") {
-    const rows = await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 AND v.stock>0 ORDER BY p.sort_order,p.name,v.price_minor").all();
+    const rows = await env.DB.prepare("SELECT p.id AS product_id,v.id AS variant_id,p.name,p.description,COALESCE(p.image_url,CASE WHEN p.image_key IS NOT NULL THEN '/media/'||p.image_key END) AS image_url,v.pack_label,v.price_minor,v.stock FROM products p JOIN product_variants v ON v.product_id=p.id WHERE p.is_published=1 AND v.is_active=1 ORDER BY p.sort_order,p.name,v.price_minor").all();
     return json({ products: rows.results || [] }, 200, { "cache-control": "public, max-age=60, s-maxage=60" });
   }
   if (method === "POST" && path === "/api/auth/setup") {
