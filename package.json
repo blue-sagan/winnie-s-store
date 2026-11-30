@@ -2,7 +2,7 @@
   "name": "winnies-store",
   "private": true,
   "version": "0.2.0",
-  "description": "Winnie's Store \u2014 Mwea Pishori rice e-commerce",
+  "description": "Winnie's Store — Mwea Pishori rice e-commerce",
   "type": "module",
   "scripts": {
     "dev": "cf dev",
