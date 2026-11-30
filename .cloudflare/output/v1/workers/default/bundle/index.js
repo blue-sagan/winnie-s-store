@@ -104,12 +104,14 @@ function canTransitionOrder(current, next) {
 }
 function calculateDeliveryCharge(settings, subtotalMinor) {
   if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor < 0) throw new RangeError("Invalid subtotal");
-  if (!settings?.delivery_enabled) return { allowed: false, feeMinor: 0 };
-  const fee = Number(settings.delivery_fee_kes);
-  if (!Number.isSafeInteger(fee) || fee < 0 || fee > 1e6) return { allowed: false, feeMinor: 0 };
+  if (!settings?.delivery_enabled) return { allowed: false, feeMinor: 0, requiresQuote: false };
+  const feeText = String(settings.delivery_fee_kes ?? "").trim();
+  if (!feeText) return { allowed: true, feeMinor: 0, requiresQuote: true };
+  const fee = Number(feeText);
+  if (!Number.isSafeInteger(fee) || fee < 0 || fee > 1e6) return { allowed: false, feeMinor: 0, requiresQuote: false };
   const threshold = settings.free_delivery_threshold_kes === "" ? null : Number(settings.free_delivery_threshold_kes);
-  if (threshold !== null && Number.isSafeInteger(threshold) && subtotalMinor >= threshold * 100) return { allowed: true, feeMinor: 0 };
-  return { allowed: true, feeMinor: fee * 100 };
+  if (threshold !== null && Number.isSafeInteger(threshold) && subtotalMinor >= threshold * 100) return { allowed: true, feeMinor: 0, requiresQuote: false };
+  return { allowed: true, feeMinor: fee * 100, requiresQuote: false };
 }
 function validateStoreSettings(input) {
   const fields = ["delivery_areas", "delivery_note", "collection_instructions", "business_hours", "returns_policy", "privacy_policy", "terms"];
@@ -117,7 +119,7 @@ function validateStoreSettings(input) {
   if (!input.delivery_enabled && !input.collection_enabled) return { ok: false, error: "At least one fulfilment option must remain available." };
   const fee = String(input.delivery_fee_kes ?? "").trim();
   const threshold = String(input.free_delivery_threshold_kes ?? "").trim();
-  if (input.delivery_enabled && (!/^\d{1,7}$/.test(fee) || Number(fee) > 1e6)) return { ok: false, error: "Enter a whole-number delivery fee in KSh before enabling delivery." };
+  if (fee && (!/^\d{1,7}$/.test(fee) || Number(fee) > 1e6)) return { ok: false, error: "Enter a whole-number delivery fee in KSh, or leave it blank so Winnie can quote after receiving the location." };
   if (threshold && (!/^\d{1,7}$/.test(threshold) || Number(threshold) > 1e6)) return { ok: false, error: "Enter a valid whole-number free-delivery threshold in KSh." };
   const value = { delivery_enabled: input.delivery_enabled, collection_enabled: input.collection_enabled, delivery_fee_kes: fee, free_delivery_threshold_kes: threshold };
   for (const field of fields) {
@@ -317,14 +319,15 @@ async function api(request, env) {
     const settings = settingsRow ? JSON.parse(settingsRow.value_json) : { delivery_enabled: false, collection_enabled: true, delivery_fee_kes: "", free_delivery_threshold_kes: "" };
     if (fulfillment === "delivery" && !settings.delivery_enabled) return json({ error: "Delivery is not currently available. Please choose collection." }, 400);
     if (fulfillment === "collection" && !settings.collection_enabled) return json({ error: "Collection is not currently available. Please choose delivery." }, 400);
-    const delivery = fulfillment === "delivery" ? calculateDeliveryCharge(settings, subtotal) : { allowed: true, feeMinor: 0 };
+    const delivery = fulfillment === "delivery" ? calculateDeliveryCharge(settings, subtotal) : { allowed: true, feeMinor: 0, requiresQuote: false };
     if (!delivery.allowed) return json({ error: "Delivery is not configured yet." }, 400);
-    const total = subtotal + delivery.feeMinor;
+    const deliveryFeeMinor = fulfillment === "delivery" && delivery.requiresQuote ? null : delivery.feeMinor;
+    const total = subtotal + (deliveryFeeMinor ?? 0);
     if (!Number.isSafeInteger(total)) return json({ error: "Order total is invalid." }, 400);
     const existing = await env.DB.prepare("SELECT id FROM customers WHERE phone=?").bind(mobile).first(), customerId = existing?.id || uuid(), orderId = uuid();
     const orderNumber = "WNS-" + (/* @__PURE__ */ new Date()).toISOString().slice(2, 10).replaceAll("-", "") + "-" + token(4).toUpperCase();
     const statements = [existing ? env.DB.prepare("UPDATE customers SET full_name=?,email=COALESCE(?,email) WHERE id=?").bind(name, email || null, customerId) : env.DB.prepare("INSERT INTO customers(id,full_name,phone,email) VALUES(?,?,?,?)").bind(customerId, name, mobile, email || null)];
-    statements.push(env.DB.prepare("INSERT INTO orders(id,order_number,customer_id,fulfillment_method,delivery_address,customer_notes,subtotal_minor,delivery_fee_minor,total_minor) VALUES(?,?,?,?,?,?,?,?,?)").bind(orderId, orderNumber, customerId, fulfillment, address || null, notes || null, subtotal, delivery.feeMinor, total));
+    statements.push(env.DB.prepare("INSERT INTO orders(id,order_number,customer_id,fulfillment_method,delivery_address,customer_notes,subtotal_minor,delivery_fee_minor,total_minor) VALUES(?,?,?,?,?,?,?,?,?)").bind(orderId, orderNumber, customerId, fulfillment, address || null, notes || null, subtotal, deliveryFeeMinor, total));
     for (const line of lines) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,variant_id,product_name_snapshot,pack_label_snapshot,unit_price_minor,quantity,line_total_minor) VALUES(?,?,?,?,?,?,?,?)").bind(uuid(), orderId, line.id, line.name, line.pack_label, line.price_minor, line.qty, line.total));
     try {
       await env.DB.batch(statements);
@@ -332,7 +335,7 @@ async function api(request, env) {
       if (String(error.message).includes("INSUFFICIENT_STOCK")) return json({ error: "A pack has just sold out. Refresh your bag and try again." }, 409);
       throw error;
     }
-    return json({ ok: true, order_number: orderNumber, subtotal_minor: subtotal, delivery_fee_minor: delivery.feeMinor, total_minor: total, payment: "not_collected", message: "Order request received. Winnie will confirm availability and delivery with you." }, 201);
+    return json({ ok: true, order_number: orderNumber, subtotal_minor: subtotal, delivery_fee_minor: deliveryFeeMinor, delivery_quote_required: delivery.requiresQuote === true, total_minor: total, payment: "not_collected", message: "Order request received. Winnie will confirm availability, delivery charge and delivery arrangements with you." }, 201);
   }
   const session = await adminSession(request, env);
   if (path.startsWith("/api/admin/") || path === "/api/auth/me") {
