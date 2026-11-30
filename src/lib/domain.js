@@ -7,7 +7,7 @@ export function validateAnalyticsEvent(input) {
 }
 
 export function validateAdminPassword(password) {
-  return typeof password === 'string' && password.length >= 14 && password.length <= 128;
+  return typeof password === 'string' && password.length >= 6 && password.length <= 128;
 }
 
 export function validateAdminInvitation(input) {

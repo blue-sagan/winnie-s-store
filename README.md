@@ -45,12 +45,12 @@ Admin access is invitation-only; there is no public admin registration.
 
 1. Configure the Worker secret `ADMIN_SETUP_TOKEN` with a cryptographically random value of at least 32 bytes. Never commit or reuse it.
 2. Give the owner the one-time setup URL `https://YOUR-STORE-DOMAIN/admin/setup#setup=YOUR_ONE_TIME_SETUP_SECRET` over a private channel.
-3. Winnie sets her own password on that page (minimum 14 characters). The browser sends the token only in the `X-Setup-Token` header; it is not sent in the URL request.
+3. Winnie sets her own password on that page (minimum 6 characters). The browser sends the token only in the `X-Setup-Token` header; it is not sent in the URL request.
 4. The endpoint only works while the admin table is empty. After the owner account is created, setup permanently closes.
 5. Sign in at `/admin/login` (the shorter `/admin` URL also works). If no owner account exists yet, the login screen explains that the one-time owner setup must be completed before credentials can work.
 
 ## Additional administrator accounts
-Only an active owner can create administrator invitations. In Admin → Team, invite `superadmin@melyqratech.site` with the `Owner — full access` role to create the requested separate second administrator login. The invitation is single-use, expires after 72 hours, and the invited administrator creates their own password (minimum 14 characters). Do not share passwords. Owners can disable another administrator and revoke that administrator's active sessions.
+Only an active owner can create administrator invitations. In Admin → Team, invite `superadmin@melyqratech.site` with the `Owner — full access` role to create the requested separate second administrator login. The invitation is single-use, expires after 72 hours, and the invited administrator creates their own password (minimum 6 characters). Do not share passwords. Owners can disable another administrator and revoke that administrator's active sessions.
 
 ## Administrator password reset and transactional email
 Password reset is implemented with single-use, 30-minute tokens. It sends through Resend and remains disabled until the store has a verified sender domain and these Worker secrets are configured:

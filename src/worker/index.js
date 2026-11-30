@@ -27,14 +27,14 @@ async function api(request,env){
   const total=await env.DB.prepare('SELECT COUNT(*) AS n FROM admin_users').first();if(total.n)return json({error:'Initial setup has already been completed.'},409);
   if(!equal(request.headers.get('x-setup-token')||'',env.ADMIN_SETUP_TOKEN))return json({error:'Invalid setup token.'},401);
   const data=await body(request),email=String(data.email||'').trim().toLowerCase(),password=String(data.password||'');
-  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||password.length<14||password.length>128)return json({error:'Use a valid email and a password of at least 14 characters.'},400);
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!validateAdminPassword(password))return json({error:'Use a valid email and a password between 6 and 128 characters.'},400);
   const salt=token(24),id=uuid(),passwordHash=await derive(password,salt);const created=await env.DB.prepare("INSERT INTO admin_users(id,email,password_hash,password_salt,role) SELECT ?,?,?,?,'owner' WHERE NOT EXISTS (SELECT 1 FROM admin_users)").bind(id,email,passwordHash,salt).run();if(!created.meta.changes)return json({error:'Initial admin setup has already been completed.'},409);await audit(env,id,'initial_admin_created','admin_user',id,{email});return json({ok:true,message:'Owner account created. You can now sign in.'},201);
  }
  if(method==='POST'&&path==='/api/auth/accept-invite'){
   const inviteToken=request.headers.get('x-invite-token')||'';if(inviteToken.length<32)return json({error:'This invitation link is invalid or expired.'},401);
   const data=await body(request),password=String(data.password||''),invite=await env.DB.prepare('SELECT id,email,role FROM admin_invitations WHERE token_hash=? AND used_at IS NULL AND expires_at>?').bind(await hash(inviteToken),new Date().toISOString()).first();
   if(!invite)return json({error:'This invitation link is invalid or expired.'},401);
-  if(password.length<14||password.length>128)return json({error:'Use a unique password of at least 14 characters.'},400);
+  if(!validateAdminPassword(password))return json({error:'Use a unique password between 6 and 128 characters.'},400);
   const salt=token(24),id=uuid(),passwordHash=await derive(password,salt),now=new Date().toISOString();
   const results=await env.DB.batch([
    env.DB.prepare('INSERT INTO admin_users(id,email,password_hash,password_salt,role) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM admin_invitations WHERE id=? AND token_hash=? AND used_at IS NULL AND expires_at>?) AND NOT EXISTS (SELECT 1 FROM admin_users WHERE email=?)').bind(id,invite.email,passwordHash,salt,invite.role,invite.id,await hash(inviteToken),now,invite.email),
@@ -62,7 +62,7 @@ async function api(request,env){
  }
  if(method==='POST'&&path==='/api/auth/password-reset/confirm'){
   const resetToken=request.headers.get('x-reset-token')||'';if(resetToken.length<32)return json({error:'This reset link is invalid or expired.'},401);
-  const data=await body(request),password=String(data.password||'');if(!validateAdminPassword(password))return json({error:'Use a unique password between 14 and 128 characters.'},400);
+  const data=await body(request),password=String(data.password||'');if(!validateAdminPassword(password))return json({error:'Use a unique password between 6 and 128 characters.'},400);
   const reset=await env.DB.prepare('SELECT id,admin_user_id FROM password_reset_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at>?').bind(await hash(resetToken),new Date().toISOString()).first();
   if(!reset)return json({error:'This reset link is invalid or expired.'},401);
   const salt=token(24),passwordHash=await derive(password,salt),now=new Date().toISOString();
