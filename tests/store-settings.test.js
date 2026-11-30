@@ -24,8 +24,8 @@ test('accepts a configured whole-number delivery fee', () => {
   assert.equal(validateStoreSettings({ ...valid, delivery_enabled: true, delivery_fee_kes: '120' }).ok, true);
 });
 
-test('rejects delivery being enabled without a configured fee', () => {
-  assert.equal(validateStoreSettings({ ...valid, delivery_enabled: true }).ok, false);
+test('allows countrywide delivery with a fee quoted after the customer submits their location', () => {
+  assert.equal(validateStoreSettings({ ...valid, delivery_enabled: true, delivery_areas: 'Countrywide delivery across Kenya', delivery_note: 'Winnie will confirm the delivery charge before processing.' }).ok, true);
 });
 
 test('requires collection or delivery to remain available', () => {
@@ -43,15 +43,20 @@ test('limits policy text lengths to protect storage and admin input', () => {
 });
 
 test('blocks delivery until the owner enables it', () => {
-  assert.deepEqual(calculateDeliveryCharge(valid, 10000), { allowed: false, feeMinor: 0 });
+  assert.deepEqual(calculateDeliveryCharge(valid, 10000), { allowed: false, feeMinor: 0, requiresQuote: false });
+});
+
+test('allows enabled delivery with an unconfigured fee as a quote, never as free delivery', () => {
+  const settings = { ...valid, delivery_enabled: true, delivery_fee_kes: '' };
+  assert.deepEqual(calculateDeliveryCharge(settings, 10000), { allowed: true, feeMinor: 0, requiresQuote: true });
 });
 
 test('charges the configured fee in minor units', () => {
-  assert.deepEqual(calculateDeliveryCharge({ ...valid, delivery_enabled: true, delivery_fee_kes: '150' }, 10000), { allowed: true, feeMinor: 15000 });
+  assert.deepEqual(calculateDeliveryCharge({ ...valid, delivery_enabled: true, delivery_fee_kes: '150' }, 10000), { allowed: true, feeMinor: 15000, requiresQuote: false });
 });
 
 test('waives delivery fee only at the configured threshold', () => {
   const settings = { ...valid, delivery_enabled: true, delivery_fee_kes: '150', free_delivery_threshold_kes: '2000' };
-  assert.deepEqual(calculateDeliveryCharge(settings, 199999), { allowed: true, feeMinor: 15000 });
-  assert.deepEqual(calculateDeliveryCharge(settings, 200000), { allowed: true, feeMinor: 0 });
+  assert.deepEqual(calculateDeliveryCharge(settings, 199999), { allowed: true, feeMinor: 15000, requiresQuote: false });
+  assert.deepEqual(calculateDeliveryCharge(settings, 200000), { allowed: true, feeMinor: 0, requiresQuote: false });
 });

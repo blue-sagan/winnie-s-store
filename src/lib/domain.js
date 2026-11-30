@@ -65,12 +65,14 @@ export function orderFulfillmentSummary(order) {
 
 export function calculateDeliveryCharge(settings, subtotalMinor) {
   if (!Number.isSafeInteger(subtotalMinor) || subtotalMinor < 0) throw new RangeError('Invalid subtotal');
-  if (!settings?.delivery_enabled) return { allowed: false, feeMinor: 0 };
-  const fee = Number(settings.delivery_fee_kes);
-  if (!Number.isSafeInteger(fee) || fee < 0 || fee > 1000000) return { allowed: false, feeMinor: 0 };
+  if (!settings?.delivery_enabled) return { allowed: false, feeMinor: 0, requiresQuote: false };
+  const feeText = String(settings.delivery_fee_kes ?? '').trim();
+  if (!feeText) return { allowed: true, feeMinor: 0, requiresQuote: true };
+  const fee = Number(feeText);
+  if (!Number.isSafeInteger(fee) || fee < 0 || fee > 1000000) return { allowed: false, feeMinor: 0, requiresQuote: false };
   const threshold = settings.free_delivery_threshold_kes === '' ? null : Number(settings.free_delivery_threshold_kes);
-  if (threshold !== null && Number.isSafeInteger(threshold) && subtotalMinor >= threshold * 100) return { allowed: true, feeMinor: 0 };
-  return { allowed: true, feeMinor: fee * 100 };
+  if (threshold !== null && Number.isSafeInteger(threshold) && subtotalMinor >= threshold * 100) return { allowed: true, feeMinor: 0, requiresQuote: false };
+  return { allowed: true, feeMinor: fee * 100, requiresQuote: false };
 }
 
 export function validateStoreSettings(input) {
@@ -79,7 +81,7 @@ export function validateStoreSettings(input) {
   if (!input.delivery_enabled && !input.collection_enabled) return { ok: false, error: 'At least one fulfilment option must remain available.' };
   const fee = String(input.delivery_fee_kes ?? '').trim();
   const threshold = String(input.free_delivery_threshold_kes ?? '').trim();
-  if (input.delivery_enabled && (!/^\d{1,7}$/.test(fee) || Number(fee) > 1000000)) return { ok: false, error: 'Enter a whole-number delivery fee in KSh before enabling delivery.' };
+  if (fee && (!/^\d{1,7}$/.test(fee) || Number(fee) > 1000000)) return { ok: false, error: 'Enter a whole-number delivery fee in KSh, or leave it blank so Winnie can quote after receiving the location.' };
   if (threshold && (!/^\d{1,7}$/.test(threshold) || Number(threshold) > 1000000)) return { ok: false, error: 'Enter a valid whole-number free-delivery threshold in KSh.' };
   const value = { delivery_enabled: input.delivery_enabled, collection_enabled: input.collection_enabled, delivery_fee_kes: fee, free_delivery_threshold_kes: threshold };
   for (const field of fields) {
