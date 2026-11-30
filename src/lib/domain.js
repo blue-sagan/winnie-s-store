@@ -10,6 +10,19 @@ export function validateAdminPassword(password) {
   return typeof password === 'string' && password.length >= 6 && password.length <= 128;
 }
 
+export function resolveSetupToken(hashValue, manualValue = '') {
+  const extract = value => {
+    const text = String(value ?? '').trim();
+    const match = text.match(/(?:^|[#?&])setup=([^&#]+)/);
+    if (match) {
+      try { return decodeURIComponent(match[1]).trim(); }
+      catch { return ''; }
+    }
+    return text;
+  };
+  return extract(hashValue) || extract(manualValue);
+}
+
 export function validateAdminInvitation(input) {
   const email = String(input?.email ?? '').trim().toLowerCase();
   const role = String(input?.role ?? 'owner');

@@ -1,4 +1,4 @@
-const CACHE = 'winnies-store-shell-v2';
+const CACHE = 'winnies-store-shell-v3';
 const SHELL = [
   '/',
   '/favicon.svg',
