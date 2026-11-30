@@ -1,4 +1,4 @@
-const SPA_ROUTES = new Set(['/','/admin','/admin/setup','/admin/accept-invite','/admin/reset-password']);
+const SPA_ROUTES = new Set(['/','/admin','/admin/login','/admin/setup','/admin/accept-invite','/admin/reset-password']);
 
 export function staticObjectKey(pathname) {
   if (typeof pathname !== 'string' || !pathname.startsWith('/') || pathname.includes('\\') || pathname.includes('\0')) return null;

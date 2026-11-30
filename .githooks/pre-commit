@@ -1,0 +1,4 @@
+#!/usr/bin/env sh
+set -eu
+node scripts/remove-productos-badge.mjs --stage
+node scripts/remove-productos-badge.mjs --check

@@ -47,7 +47,7 @@ Admin access is invitation-only; there is no public admin registration.
 2. Give the owner the one-time setup URL `https://YOUR-STORE-DOMAIN/admin/setup#setup=YOUR_ONE_TIME_SETUP_SECRET` over a private channel.
 3. Winnie sets her own password on that page (minimum 14 characters). The browser sends the token only in the `X-Setup-Token` header; it is not sent in the URL request.
 4. The endpoint only works while the admin table is empty. After the owner account is created, setup permanently closes.
-5. Sign in at `/admin`.
+5. Sign in at `/admin/login` (the shorter `/admin` URL also works). If no owner account exists yet, the login screen explains that the one-time owner setup must be completed before credentials can work.
 
 ## Additional administrator accounts
 Only an active owner can create administrator invitations. In Admin → Team, invite `superadmin@melyqratech.site` with the `Owner — full access` role to create the requested separate second administrator login. The invitation is single-use, expires after 72 hours, and the invited administrator creates their own password (minimum 14 characters). Do not share passwords. Owners can disable another administrator and revoke that administrator's active sessions.
@@ -107,3 +107,6 @@ A GitHub Actions workflow named **Build Winnie's Store Android APK** builds a di
 4. Transfer the APK to the Android device and install it. Android may ask you to allow installs from the file manager/browser used to open it.
 
 The Android application ID is `ke.co.winniestore.app`. The workflow artifact is a debug-signed testing APK, not a Play Store release; a separately protected release-signing key and Play listing are required before public store distribution. The Android wrapper points to `https://winniesstore.melyqratech.site/` and uses the production Worker. The APK does not create a second database or bypass the existing server-side order and admin checks.
+## Repository hygiene
+
+The ProductOS attribution badge is not part of this store. `npm run build` removes any injected badge script before compiling; a Git pre-commit hook also strips it from HTML and stages the cleanup before each commit. The verification workflow checks that published HTML stays badge-free. Run `npm run prepare` after cloning to activate the local Git hook.

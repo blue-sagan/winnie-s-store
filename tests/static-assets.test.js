@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { staticObjectKey, staticContentType, staticCacheControl, serveStatic } from '../src/worker/static-assets.js';
 
 test('maps the store and admin SPA entry routes to the same index document', () => {
-  for (const path of ['/', '/admin', '/admin/', '/admin/setup', '/admin/accept-invite', '/admin/reset-password']) {
+  for (const path of ['/', '/admin', '/admin/', '/admin/login', '/admin/login/', '/admin/setup', '/admin/accept-invite', '/admin/reset-password']) {
     assert.equal(staticObjectKey(path), 'site/index.html');
   }
 });

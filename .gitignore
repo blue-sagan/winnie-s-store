@@ -13,3 +13,5 @@ public/productos-badge.js
 .productos-*
 .profile
 .anti-watchdog.sh
+*.sqlite-shm
+*.sqlite-wal
