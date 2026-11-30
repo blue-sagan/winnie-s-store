@@ -2,6 +2,15 @@ import { imageExtension } from '../lib/image-validation.js';
 import { serveStatic } from './static-assets.js';
 import { canTransitionOrder, calculateDeliveryCharge, validateStoreSettings, validateAdminInvitation, validateAdminPassword, validateAnalyticsEvent } from '../lib/domain.js';
 const json=(data,status=200,headers={})=>new Response(JSON.stringify(data),{status,headers:{'content-type':'application/json; charset=utf-8','cache-control':'no-store',...headers}});
+export function formatApiError(error){
+ let message=String(error?.message||'').replace(/[\r\n\t]+/g,' ').trim();
+ if(!message)return 'An unexpected server error occurred.';
+ message=message
+  .replace(/Bearer\s+[^\s,;]+/gi,'Bearer [redacted]')
+  .replace(/(password|passphrase|x-setup-token|x-invite-token|x-reset-token|authorization|cookie|token)\s*[:=]\s*[^\s,;]+/gi,'$1=[redacted]')
+  .replace(/(?:setup|invite|reset)[-_ ]?token[=: ]+[^\s,;]+/gi,'token=[redacted]');
+ return message.slice(0,240)||'An unexpected server error occurred.';
+}
 const uuid=()=>crypto.randomUUID();
 const hex=bytes=>[...new Uint8Array(bytes)].map(b=>b.toString(16).padStart(2,'0')).join('');
 const token=(size=32)=>{const b=crypto.getRandomValues(new Uint8Array(size));return btoa(String.fromCharCode(...b)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/g,'');};
@@ -210,7 +219,7 @@ async function api(request,env){
 }
 export default {async fetch(request,env){
  const url=new URL(request.url);
- if(url.pathname.startsWith('/api/')){try{return await api(request,env);}catch(error){console.error(JSON.stringify({event:'api_error',path:url.pathname,message:error.message}));return json({error:'Something went wrong. Please try again.'},500);}}
+ if(url.pathname.startsWith('/api/')){try{return await api(request,env);}catch(error){const errorId=uuid();const detail=formatApiError(error);console.error(JSON.stringify({event:'api_error',error_id:errorId,path:url.pathname,message:detail}));return json({error:'The request failed: '+detail,error_id:errorId,code:'INTERNAL_SERVER_ERROR'},500);}}
  if(url.pathname.startsWith('/media/')){
   let key;try{key=decodeURIComponent(url.pathname.slice('/media/'.length));}catch{return new Response('Not found',{status:404});}
   if(!/^products\/[a-f0-9-]+\.(jpg|png|webp|avif)$/i.test(key))return new Response('Not found',{status:404});
